@@ -45,7 +45,8 @@ async function plotValues(page: Page) {
         const profile = app.catalogStore.catalogProfileStores.get(
             shown.catalogFileId,
         );
-        const rows = profile.numVisibleRows;
+        // Layer 05 moved the rows into a Row Source; read either shape.
+        const rows = profile.rows?.visibleRowCount ?? profile.numVisibleRows;
         if (!widget.yColumnName)
             return {
                 x: Array.from(
@@ -56,7 +57,7 @@ async function plotValues(page: Page) {
         const coords = profile.get2DPlotData(
             widget.xColumnName,
             widget.yColumnName,
-            profile.catalogData,
+            profile.rows?.data ?? profile.catalogData,
         );
         return {
             x: Array.from(coords.wcsX ?? []).slice(0, rows),
@@ -1419,7 +1420,11 @@ blend.addSelectedFrame(app.frames[1]);
                             ...(
                                 window as any
                             ).app.catalogStore.catalogProfileStores.values(),
-                        ].map((profile: any) => profile.numVisibleRows),
+                        ].map(
+                            (profile: any) =>
+                                profile.rows?.visibleRowCount ??
+                                profile.numVisibleRows,
+                        ),
                     ),
                 )
                 .toEqual([5, 5]);

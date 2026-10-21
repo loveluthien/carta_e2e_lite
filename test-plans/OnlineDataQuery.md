@@ -1,8 +1,8 @@
 # OnlineDataQuery test plan
 
-**Source:** [`tests/OnlineDataQuery.spec.ts`](../tests/OnlineDataQuery.spec.ts) · **Cases:** 1
+**Source:** [`tests/OnlineDataQuery.spec.ts`](../tests/OnlineDataQuery.spec.ts) · **Cases:** 2
 
-Query failure/retry and catalog overlay rendering.
+Query failure/retry, catalog overlay rendering and the search radius a query sends.
 
 ## Setup and checks
 
@@ -15,9 +15,10 @@ Query failure/retry and catalog overlay rendering.
 
 ## Cases
 
-| Test (source line)                                                                                          | Action                                                                                                                            | Expected result                                                                                                                          |
-| ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| [online catalog query recovers from a failed mirror and plots sources](../tests/OnlineDataQuery.spec.ts#L4) | Load the catalog image and issue a SIMBAD TAP query with first response injected as HTTP 503 and second as a two-row JSON result. | Failure leaves query retryable and creates no catalog; retry closes dialog, shows two rows and a nonempty overlay beside viewer/profile. |
+| Test (source line)                                                                                                    | Action                                                                                                                            | Expected result                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| [online catalog query recovers from a failed mirror and plots sources](../tests/OnlineDataQuery.spec.ts#L4)           | Load the catalog image and issue a SIMBAD TAP query with first response injected as HTTP 503 and second as a two-row JSON result. | Failure leaves query retryable and creates no catalog; retry closes dialog, shows two rows and a nonempty overlay beside viewer/profile.    |
+| [search radius keeps the value a SIMBAD query sends when switched to a larger unit](../tests/OnlineDataQuery.spec.ts) | Enter 363.069 arcsec, switch the unit to deg, then query.                                                                         | The field shows 0.100853 (dividing by 3600, not 0.100852 from multiplying by 1/3600), and the SIMBAD query's circle uses the same 0.100853. |
 
 ## Run
 

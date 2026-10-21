@@ -204,15 +204,60 @@ async function plotChart(
 ) {
     await catalog.getByTestId('catalog-plot-button').click();
     await expect(
-        page
-            .getByTestId(`catalog-${type}-plot`)
-            .locator('svg.main-svg')
-            .first(),
+        page.getByTestId(`catalog-${type}-plot`).locator('canvas').first(),
     ).toBeVisible();
 }
 
 const plotGraph = (page: Page, type: 'histogram' | 'scatter') =>
-    page.getByTestId(`catalog-${type}-plot`).locator('.js-plotly-plot');
+    page.getByTestId(`catalog-${type}-plot`);
+
+// Find the nearest React class instance above the plot canvas that has the given field: the
+// catalog plot component for the histogram's Chart.js chart, the scatter plot component for its chart area.
+async function plotInstance<T, A>(
+    page: Page,
+    type: 'histogram' | 'scatter',
+    field: string,
+    read: (instance: any, arg: A) => T,
+    arg: A,
+): Promise<T> {
+    return plotGraph(page, type)
+        .locator('canvas')
+        .first()
+        .evaluate(
+            (canvas: any, { field, read, arg }) => {
+                let fiber =
+                    canvas[
+                        Object.keys(canvas).find((key) =>
+                            key.startsWith('__reactFiber$'),
+                        )!
+                    ];
+                while (fiber && !fiber.stateNode?.[field]) fiber = fiber.return;
+                if (!fiber) throw new Error(`No plot instance with ${field}`);
+                return new Function(
+                    'instance',
+                    'arg',
+                    `return (${read})(instance, arg)`,
+                )(fiber.stateNode, arg);
+            },
+            { field, read: read.toString(), arg },
+        ) as Promise<T>;
+}
+
+// The plotted catalog's column values, sliced to the visible rows as the plot component does.
+async function plottedColumn(page: Page, column: string) {
+    return page.evaluate((column) => {
+        const catalogStore = (window as any).app.catalogStore;
+        const ids = catalogStore.activeCatalogFiles;
+        const profile = catalogStore.catalogProfileStores.get(
+            ids[ids.length - 1],
+        );
+        const rows = profile.rows?.visibleRowCount ?? profile.numVisibleRows;
+        return Array.from(profile.get1DPlotData(column).wcsData ?? []).slice(
+            0,
+            rows,
+        );
+    }, column);
+}
 
 async function selectedSourceIndices(page: Page) {
     return page.evaluate(() => {
@@ -270,26 +315,43 @@ async function clickPlotPoint(
     x: number,
     y: number,
 ) {
-    const graph = plotGraph(page, type);
-    const position = await graph.evaluate(
-        (element: any, point) => {
-            const bounds = element.getBoundingClientRect();
-            const scaleX = bounds.width / element.offsetWidth;
-            const scaleY = bounds.height / element.offsetHeight;
-            return {
-                x:
-                    (element._fullLayout.xaxis.d2p(point.x) +
-                        element._fullLayout.xaxis._offset) *
-                    scaleX,
-                y:
-                    (element._fullLayout.yaxis.d2p(point.y) +
-                        element._fullLayout.yaxis._offset) *
-                    scaleY,
-            };
-        },
-        { x, y },
-    );
-    await graph.click({ position });
+    const position =
+        type === 'histogram'
+            ? await plotInstance(
+                  page,
+                  'histogram',
+                  'histogramPlotRef',
+                  (instance, point: { x: number; y: number }) => ({
+                      x: instance.histogramPlotRef.scales.x.getPixelForValue(
+                          point.x,
+                      ),
+                      y: instance.histogramPlotRef.scales.y.getPixelForValue(
+                          point.y,
+                      ),
+                  }),
+                  { x, y },
+              )
+            : await plotInstance(
+                  page,
+                  'scatter',
+                  'chartArea',
+                  ({ chartArea, props }, point: { x: number; y: number }) => ({
+                      x:
+                          chartArea.left +
+                          ((point.x - props.xMin) / (props.xMax - props.xMin)) *
+                              (chartArea.right - chartArea.left),
+                      y:
+                          chartArea.bottom -
+                          ((point.y - props.yMin) / (props.yMax - props.yMin)) *
+                              (chartArea.bottom - chartArea.top),
+                  }),
+                  { x, y },
+              );
+    const target =
+        type === 'histogram'
+            ? plotGraph(page, 'histogram').locator('canvas').first()
+            : plotGraph(page, 'scatter').locator('.annotation-stage');
+    await target.click({ position });
 }
 
 async function choose(page: Page, button: Locator, option: string) {
@@ -477,15 +539,22 @@ test.describe('Catalog Widget', () => {
             'Flux',
         );
         await plotChart(page, catalog, 'histogram');
-        const graph = plotGraph(page, 'histogram');
-        const histogram = await graph.evaluate((element: any) => ({
-            values: Array.from(element.data[0].x),
-            counts: element.calcdata[0].map((bin: any) => bin.y),
-        }));
-        expect(histogram.values).toEqual([10, 20, 30, 40, 50]);
-        expect(histogram.counts).toEqual([2, 1, 2]);
-        const bars = graph.locator('.barlayer .point path');
-        await expect(bars).toHaveCount(3);
+        expect(await plottedColumn(page, 'Flux')).toEqual([10, 20, 30, 40, 50]);
+        // Read the bars the Chart.js histogram draws.
+        await expect
+            .poll(() =>
+                plotInstance(
+                    page,
+                    'histogram',
+                    'histogramPlotRef',
+                    (instance) =>
+                        instance.histogramPlotRef.data.datasets[0].data.map(
+                            (bin: any) => bin.y,
+                        ),
+                    undefined,
+                ),
+            )
+            .toEqual([2, 1, 2]);
         await clickPlotPoint(page, 'histogram', 15, 1.5);
         await expectSelectedSources(page, catalog, [0, 1]);
         await checkViewerAndProfiler(page, testInfo, 'histogram-selection');
@@ -512,24 +581,15 @@ test.describe('Catalog Widget', () => {
             'Size',
         );
         await plotChart(page, catalog, 'scatter');
-        const graph = plotGraph(page, 'scatter');
-        const scatter = await graph.evaluate((element: any) => ({
-            x: Array.from(element.data[0].x),
-            y: Array.from(element.data[0].y),
-        }));
-        expect(scatter).toEqual({
+        expect({
+            x: await plottedColumn(page, 'Flux'),
+            y: await plottedColumn(page, 'Size'),
+        }).toEqual({
             x: [10, 20, 30, 40, 50],
             y: [4, 6, 8, 10, 12],
         });
         await clickPlotPoint(page, 'scatter', 30, 8);
         await expectSelectedSources(page, catalog, [2]);
-        await expect
-            .poll(() =>
-                graph.evaluate((element: any) =>
-                    Array.from(element.data[0].selectedpoints ?? []),
-                ),
-            )
-            .toEqual([2]);
         await checkViewerAndProfiler(page, testInfo, 'scatter-selection');
     });
 

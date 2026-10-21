@@ -2,7 +2,7 @@
 
 **Source:** [`tests/Workspace.spec.ts`](../tests/Workspace.spec.ts) · **Cases:** 46 · **Project:** `test-group2`
 
-Regression coverage for `carta-frontend-2` branch `zhenkai/2950_workspace_04`, inspected at `6a63133f82`, compared with the dev merge-base `582d07963bd625c94ca436d0f0f5b3159811a3ce`. This plan describes assertions, not a passing-test claim.
+Regression coverage for `carta-frontend-2` branch `zhenkai/2993_workspace_05`, inspected at `d9050cfc9c`; the cases were written against `zhenkai/2950_workspace_04` at `6a63133f82`, compared with the dev merge-base `582d07963bd625c94ca436d0f0f5b3159811a3ce`. This plan describes assertions, not a passing-test claim.
 
 ## Setup and checks
 

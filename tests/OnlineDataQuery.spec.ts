@@ -172,3 +172,60 @@ test('Online catalog query recovers from a failed mirror and plots sources', asy
         page.locator('.spatial-profiler-widget .profile-plot canvas').first(),
     ).toBeVisible();
 });
+
+test('Search radius keeps the value a SIMBAD query sends when switched to a larger unit', async ({
+    page,
+}, testInfo) => {
+    const carta = new PlaywrightDevPage(page);
+    await carta.goto();
+    const fileBrowser = page.getByTestId('file-browser-dialog');
+    await fileBrowser.locator('.edit-path-button').click();
+    const directory = fileBrowser.getByPlaceholder(
+        'Input directory path with respect to the top level folder',
+    );
+    await directory.fill(
+        process.env.CATALOG_IMAGE_DIRECTORY ?? `${fixtureBrowserPath}/catalogs`,
+    );
+    await directory.press('Enter');
+    await carta.loadImage('catalog-image.fits');
+
+    let sent = '';
+    await page.route('**/sim-tap/sync?**', async (route) => {
+        sent = new URL(route.request().url()).searchParams.get('query') ?? '';
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'access-control-allow-origin': '*' },
+            body: JSON.stringify({
+                metadata: [
+                    { name: 'ra', datatype: 'DOUBLE', unit: 'deg' },
+                    { name: 'dec', datatype: 'DOUBLE', unit: 'deg' },
+                    { name: 'main_id', datatype: 'CHAR' },
+                ],
+                data: [[180.004, -30.003, 'Alpha']],
+            }),
+        });
+    });
+
+    await carta.selectMenuItem('View', 'Online Data Query');
+    const dialog = page.getByRole('dialog', { name: 'Online Data Query' });
+    const units = dialog.getByTestId('catalog-query-radius-units-button');
+    const radius = dialog.getByTestId('catalog-query-search-radius-input');
+    await units.click();
+    await page.getByRole('menuitem', { name: 'arcsec', exact: true }).click();
+    await radius.fill('363.069');
+    await radius.press('Enter');
+    await expect(radius).toHaveValue('363.069');
+    // 363.069 / 3600 = 0.10085250, which rounds to 0.100853; multiplying by 1/3600 gave 0.100852.
+    await units.click();
+    await page.getByRole('menuitem', { name: 'deg', exact: true }).click();
+    await expect(radius).toHaveValue('0.100853');
+
+    await dialog.getByRole('button', { name: 'Query', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(sent).toMatch(/CIRCLE\('ICRS',[^)]*,0\.100853\)/);
+    await testInfo.attach('online-query-radius.png', {
+        body: await page.getByTestId('viewer-div').screenshot(),
+        contentType: 'image/png',
+    });
+});
