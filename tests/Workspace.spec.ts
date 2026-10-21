@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -2451,19 +2451,50 @@ blend.addSelectedFrame(app.frames[1]);
                     .lineRegionSampleWidth,
             ).toBe(7);
 
-            // The restore waits for the backend to number the restored regions before it binds widgets.
+            // Point each widget elsewhere, so the restored widgets can only show the saved bindings
+            // if they show the stores the layout restored rather than the ones they were mounted with.
+            await stats.getByTestId('polarization-dropdown').selectOption('Iz');
+            await stats
+                .getByTestId('region-dropdown')
+                .selectOption({ label: 'B' });
+            await histogram
+                .getByTestId('polarization-dropdown')
+                .selectOption('Vz');
+            await spatial
+                .getByTestId('polarization-dropdown')
+                .selectOption('Q');
+            expect(
+                await widget(page, 'statsWidgets', 'stats-0', (w) => [
+                    w.effectiveRegion?.name,
+                    w.coordinate,
+                ]),
+            ).toEqual(['B', 'Iz']);
+
+            // The restore waits for the backend to number the restored regions before it applies the
+            // layout and binds widgets: until then stats-0 is still the store edited above.
+            await page.evaluate(() => {
+                (window as any).app.widgetsStore.statsWidgets.get(
+                    'stats-0',
+                ).beforeRestore = true;
+            });
             gate.arm(backendEvent.regionAck);
             await page.evaluate(() => {
                 (window as any).workspaceLoad = (
                     window as any
                 ).app.loadWorkspace('roundtrip');
             });
-            await expect.poll(() => gate.pending).toBeGreaterThan(0);
+            await expect.poll(() => gate.pending).toBe(3);
+            await page.waitForTimeout(1000);
             expect(
-                await page.evaluate(
-                    () => (window as any).app.isLoadingWorkspace,
-                ),
-            ).toBe(true);
+                await page.evaluate(() => {
+                    const app = (window as any).app;
+                    return [
+                        app.isLoadingWorkspace,
+                        app.widgetsStore.statsWidgets.get('stats-0')
+                            ?.beforeRestore,
+                    ];
+                }),
+            ).toEqual([true, true]);
             gate.release();
             expect(
                 await page.evaluate(() => (window as any).workspaceLoad),
@@ -2476,11 +2507,21 @@ blend.addSelectedFrame(app.frames[1]);
                     w.coordinate,
                 ]),
             ).toEqual(['stokes-varying.fits', 'C', 'Qz']);
+            const selected = (content: Locator, testId: string) =>
+                content.getByTestId(testId).locator('option:checked');
             await expect(
-                page
-                    .getByTestId('stats-0-content')
-                    .getByTestId('polarization-dropdown'),
+                stats.getByTestId('polarization-dropdown'),
             ).toHaveValue('Qz');
+            await expect(selected(stats, 'image-dropdown')).toHaveText(
+                '1: stokes-varying.fits',
+            );
+            await expect(selected(stats, 'region-dropdown')).toHaveText('C');
+            await expect(selected(histogram, 'image-dropdown')).toHaveText(
+                '1: stokes-varying.fits',
+            );
+            await expect(selected(histogram, 'region-dropdown')).toHaveText(
+                'B',
+            );
             // Each widget shows the store the layout restored, not the one it was mounted with.
             await expect(
                 page
@@ -2493,6 +2534,12 @@ blend.addSelectedFrame(app.frames[1]);
                     .first()
                     .getByTestId('polarization-dropdown'),
             ).toHaveValue('U');
+            await expect(
+                selected(
+                    page.locator('.spatial-profiler-widget').first(),
+                    'region-dropdown',
+                ),
+            ).toHaveText('L');
             expect(
                 await widget(page, 'histogramWidgets', 'histogram-0', (w) => [
                     w.effectiveFrame?.filename,
@@ -2937,6 +2984,11 @@ blend.addSelectedFrame(app.frames[1]);
             await dismissRestoreAlert(page);
             await summaryWarning(page, 'roundtrip');
             const warnings = (await workspaceWarnings(page)).join('\n');
+            expect(
+                (await workspaceWarnings(page)).filter((message: string) =>
+                    message.startsWith('Could not fully restore the widget'),
+                ),
+            ).toHaveLength(3);
             for (const message of [
                 'Could not fully restore the widget stats-0: the image it showed was not restored, so it shows the active image',
                 'Could not fully restore the widget histogram-0: the region it showed was not restored, so it shows the active region',
