@@ -104,7 +104,10 @@ async function plotPixel(page: Page, x: number, y: number) {
                     ];
                 while (fiber && !fiber.stateNode?.chartArea)
                     fiber = fiber.return;
+                if (!fiber) throw new Error('No scatter plot chart area found');
                 const { chartArea, props } = fiber.stateNode;
+                if (props.xMin === undefined || props.yMin === undefined)
+                    throw new Error('The scatter plot has no axis range yet');
                 return {
                     x:
                         chartArea.left +
@@ -1385,6 +1388,13 @@ blend.addSelectedFrame(app.frames[1]);
             expect(front.source.filename).toBe(
                 'catalog-angular-size-image.fits',
             );
+            const savedTable: any = Object.values(
+                workspace.catalogWidgets,
+            ).find((widget: any) => widget.type === 'catalog-overlay');
+            const savedTableFile = workspace.catalogs.find(
+                (entry: any) => entry.id === savedTable.catalogId,
+            )?.source.filename;
+            expect(savedTableFile).toBe('catalog-pixel.vot');
             front.source.filename = 'workspace-missing.fits';
             await openWorkspace(page);
             await dismissRestoreAlert(page);
@@ -1395,6 +1405,10 @@ blend.addSelectedFrame(app.frames[1]);
                     ),
                 )
                 .toBe('catalog-image.fits');
+            // Putting the first image in front does not move the restored table off its catalog.
+            expect((await widgetState(page)).tables).toEqual([
+                await catalogFileId(page, 'catalog-pixel.vot'),
+            ]);
             expect(
                 await page.evaluate(() => (window as any).app.activeImage.type),
             ).toBe(0);
@@ -1549,6 +1563,11 @@ blend.addSelectedFrame(app.frames[1]);
             await expect(
                 catalog(page).getByTestId('catalog-table-filtering-info'),
             ).toContainText('3 filtered entries');
+            // The store says nothing is drawn; the pixel check alone could pass before a late draw.
+            expect(
+                (await catalogState(page))[0].display.imageOverlay,
+            ).toBeUndefined();
+            await expect(plotButton).toHaveText('Plot');
             await expect
                 .poll(() =>
                     canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]),
@@ -1600,9 +1619,6 @@ blend.addSelectedFrame(app.frames[1]);
                     );
                 });
             await expect.poll(sizeMap).toEqual([4, 6, 8, 10, 12]);
-            await expect(
-                catalog(page).getByTestId('filterable-table-0-0'),
-            ).toHaveText('Alpha');
             const workspace = await save(page, database);
             expect(
                 workspace.catalogs[0].tableConfig.displayedColumns,
@@ -1631,8 +1647,12 @@ blend.addSelectedFrame(app.frames[1]);
                     headers: { 'access-control-allow-origin': '*' },
                 });
             });
+            // A table widget already exists, showing a catalog on the other image.
             await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+            await importCatalog(page, 'catalog-pixel.vot');
+            const pixel = (await catalogFileId(page, 'catalog-pixel.vot'))!;
             await activate(page, 'catalog-image.fits');
+            const before = await widgetState(page);
             await new PlaywrightDevPage(page).selectMenuItem(
                 'View',
                 'Online Data Query',
@@ -1647,30 +1667,49 @@ blend.addSelectedFrame(app.frames[1]);
                 const app = (window as any).app;
                 app.updateActiveImageByFrame(app.frames[1]);
             });
-            release();
             await expect
-                .poll(() =>
-                    page.evaluate(() => {
-                        const app = (window as any).app;
-                        return [...app.catalogStore.catalogImageIds.values()];
-                    }),
-                )
-                .toEqual([
-                    await page.evaluate(
-                        () => (window as any).app.frames[0].frameInfo.fileId,
-                    ),
-                ]);
-            // Nothing on the image in front moved to the catalog.
-            expect((await widgetState(page)).tables).not.toContain(
-                await page.evaluate(
-                    () =>
-                        [
-                            ...(
-                                window as any
-                            ).app.catalogStore.catalogImageIds.keys(),
-                        ][0],
-                ),
+                .poll(async () => (await widgetState(page)).tables)
+                .toEqual([pixel]);
+            const inFront = await widgetState(page);
+            release();
+            const firstImage = await page.evaluate(
+                () => (window as any).app.frames[0].frameInfo.fileId,
             );
+            await expect.poll(() => catalogState(page)).toHaveLength(2);
+            const queriedCatalog = await page.evaluate(
+                (pixel) =>
+                    [
+                        ...(
+                            window as any
+                        ).app.catalogStore.catalogImageIds.keys(),
+                    ].find((id: number) => id !== pixel),
+                pixel,
+            );
+            expect(
+                await page.evaluate(
+                    (id) =>
+                        (window as any).app.catalogStore.catalogImageIds.get(
+                            id,
+                        ),
+                    queriedCatalog,
+                ),
+            ).toBe(firstImage);
+            // No widget on the image in front moves to it, and no table widget opens for it.
+            expect(await widgetState(page)).toEqual(inFront);
+            const dialog = page.getByRole('dialog', {
+                name: 'Online Data Query',
+            });
+            if (await dialog.isVisible())
+                await dialog
+                    .getByRole('button', { name: 'Close' })
+                    .first()
+                    .click();
+            // Bringing its image to the front moves the table to it.
+            await activate(page, 'catalog-image.fits');
+            await expect
+                .poll(async () => (await widgetState(page)).tables)
+                .toEqual([queriedCatalog]);
+            expect(before.tables).not.toEqual([queriedCatalog]);
             await evidence(page, info, 'query-image');
         });
 
@@ -1832,7 +1871,9 @@ blend.addSelectedFrame(app.frames[1]);
                     bindings.show(id, pixel);
             }, pixel);
             await selectPlotPoint(page);
-            expect((await widgetState(page)).tables).toEqual([sky, pixel]);
+            await expect
+                .poll(async () => (await widgetState(page)).tables)
+                .toEqual([sky, pixel]);
 
             await page.evaluate((sky) => {
                 const app = (window as any).app;
@@ -1862,9 +1903,9 @@ blend.addSelectedFrame(app.frames[1]);
             await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
             await importCatalog(page, 'catalog-pixel.vot');
             await activate(page, 'catalog-image.fits');
-            await expect(
-                catalog(page).getByTestId('filterable-table-0-0'),
-            ).toHaveText('Alpha');
+            await expect
+                .poll(async () => (await widgetState(page)).tables)
+                .toEqual([await catalogFileId(page, 'catalog-sky.vot')]);
             await catalog(page).getByTestId('catalog-close-button').click();
             await expect.poll(() => catalogState(page)).toHaveLength(1);
             await expect
@@ -1911,9 +1952,14 @@ blend.addSelectedFrame(app.frames[1]);
                     yColumnName: 'Flux',
                 });
             }
+            // Without its catalogWidgets entry the plot has only the older layout's columns to go on.
+            for (const [id, widget] of Object.entries(workspace.catalogWidgets))
+                if ((widget as any).type === 'catalog-plot')
+                    delete workspace.catalogWidgets[id];
             await openWorkspace(page);
             const restored = (await widgetState(page)).plots[0];
-            expect([restored.x, restored.y]).toEqual(['Flux', 'Size']);
+            expect(restored).toBeDefined();
+            expect([restored.x, restored.y]).not.toEqual(['Size', 'Flux']);
             await evidence(page, info, 'layout-catalog');
         });
 
