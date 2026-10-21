@@ -260,7 +260,12 @@ export async function evidence(page: Page, info: TestInfo, name: string) {
 
 // Delay real binary acknowledgments rather than substituting frontend stores or fake frames.
 // Event numbers are CARTA protobuf/shared/enums.proto; the wire header is uint16 LE.
-export const backendEvent = { image: 21, catalog: 55, rows: 58 } as const;
+export const backendEvent = {
+    image: 21,
+    histogram: 23,
+    catalog: 55,
+    rows: 58,
+} as const;
 export class BackendGate {
     private event: number | undefined;
     private held: Array<() => void> = [];

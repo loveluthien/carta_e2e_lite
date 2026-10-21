@@ -1993,4 +1993,182 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'applied-filter');
         });
     });
+
+    // Layer 06: a restore applies custom colormap colors and recomputes the cube histogram a saved
+    // percentile range came from. The UI is locked while it runs, so mid-restore checks use the app API.
+    test.describe('Render settings', () => {
+        const renderState = (page: Page) =>
+            page.evaluate(() => {
+                const config = (window as any).app.activeFrame.renderConfig;
+                return {
+                    colorMap: config.colorMap,
+                    start: config.customColormapHexStart,
+                    end: config.customColormapHexEnd,
+                    isUsingCubeHistogram: config.isUsingCubeHistogram,
+                    progress: config.cubeHistogramProgress,
+                    percentile: config.selectedPercentileVal,
+                    scaleMin: config.scaleMinVal,
+                    scaleMax: config.scaleMaxVal,
+                };
+            });
+        // Pick Per-cube in the render config widget and take a 95% range from the cube histogram.
+        async function usePerCube95(page: Page) {
+            await page.getByTestId('histogram-mode-dropdown').click();
+            await page.getByRole('menuitem', { name: 'Per-cube' }).click();
+            const alert = page.getByRole('alertdialog');
+            if (await alert.isVisible().catch(() => false))
+                await alert.getByRole('button').first().click();
+            await expect
+                .poll(async () => (await renderState(page)).progress)
+                .toBe(1);
+            const button = page.getByTestId('clip-button-95');
+            if (await button.isVisible()) await button.click();
+            else
+                await new PlaywrightDevPage(page).fillSnippetInput(
+                    'app.activeFrame.renderConfig.setPercentileRank(95);',
+                );
+            await expect
+                .poll(async () => (await renderState(page)).percentile)
+                .toBe(95);
+        }
+
+        test('Restores both colors of a custom colormap', async ({
+            page,
+        }, info) => {
+            await new PlaywrightDevPage(page).fillSnippetInput(
+                'const config = app.activeFrame.renderConfig; config.setColorMap("custom"); config.setCustomHexStart("#ff0000"); config.setCustomHexEnd("#00ff00");',
+            );
+            await expect
+                .poll(async () => (await renderState(page)).colorMap)
+                .toBe('custom');
+            const rgb = await renderedPixelRgb(page, 8, 8);
+            const workspace = await save(page, database);
+            expect(workspace.files[0].renderConfig).toMatchObject({
+                colorMap: 'custom',
+                customColormapHexStart: '#ff0000',
+                customColormapHexEnd: '#00ff00',
+            });
+            await new PlaywrightDevPage(page).fillSnippetInput(
+                'const config = app.activeFrame.renderConfig; config.setCustomHexStart("#000000"); config.setCustomHexEnd("#ffffff"); config.setColorMap("viridis");',
+            );
+            await openWorkspace(page);
+            expect(await renderState(page)).toMatchObject({
+                colorMap: 'custom',
+                start: '#ff0000',
+                end: '#00ff00',
+            });
+            await expect.poll(() => renderedPixelRgb(page, 8, 8)).toEqual(rgb);
+            await evidence(page, info, 'custom-colormap');
+        });
+
+        test('Recomputes the cube histogram a percentile range came from and shows its progress', async ({
+            page,
+        }, info) => {
+            await load(page, 'HD163296_13CO_2-1_subimage.fits');
+            await usePerCube95(page);
+            const saved = await renderState(page);
+            const workspace = await save(page, database);
+            expect(workspace.files[0].renderConfig).toMatchObject({
+                useCubeHistogram: true,
+            });
+            // Hold the histogram answers so the restore is caught waiting for the cube histogram.
+            gate.arm(backendEvent.histogram);
+            await page.evaluate(() => {
+                (window as any).workspaceLoad = (
+                    window as any
+                ).app.loadWorkspace('roundtrip');
+            });
+            await expect(
+                page.getByText(
+                    /^Loading workspace: cube histogram of HD163296_13CO_2-1_subimage\.fits/,
+                ),
+            ).toBeVisible();
+            gate.release();
+            expect(
+                await page.evaluate(() => (window as any).workspaceLoad),
+            ).toBe(true);
+            const restored = await renderState(page);
+            expect(restored).toMatchObject({
+                isUsingCubeHistogram: true,
+                progress: 1,
+                percentile: 95,
+            });
+            expect(restored.scaleMin).toBeCloseTo(saved.scaleMin, 6);
+            expect(restored.scaleMax).toBeCloseTo(saved.scaleMax, 6);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await evidence(page, info, 'cube-histogram');
+        });
+
+        test('Recomputes the cube histogram in the restored Stokes', async ({
+            page,
+        }, info) => {
+            await load(page, 'stokes-varying.fits');
+            await new PlaywrightDevPage(page).fillSnippetInput(
+                'app.activeFrame.setChannels(0, 1, true);',
+            );
+            await expect
+                .poll(() =>
+                    page.evaluate(
+                        () =>
+                            (window as any).app.activeFrame
+                                .requiredPolarizationIndex,
+                    ),
+                )
+                .toBe(1);
+            await usePerCube95(page);
+            const saved = await renderState(page);
+            await save(page, database);
+            await openWorkspace(page);
+            expect(
+                await page.evaluate(
+                    () =>
+                        (window as any).app.activeFrame
+                            .requiredPolarizationIndex,
+                ),
+            ).toBe(1);
+            await expect
+                .poll(async () => (await renderState(page)).progress)
+                .toBe(1);
+            const restored = await renderState(page);
+            expect(restored).toMatchObject({
+                isUsingCubeHistogram: true,
+                percentile: 95,
+            });
+            expect(restored.scaleMin).toBeCloseTo(saved.scaleMin, 6);
+            expect(restored.scaleMax).toBeCloseTo(saved.scaleMax, 6);
+            await evidence(page, info, 'cube-histogram-stokes');
+        });
+
+        test('Keeps the saved range as a custom one when the cube histogram stalls', async ({
+            page,
+        }, info) => {
+            test.setTimeout(180_000);
+            await load(page, 'stokes-varying.fits');
+            await usePerCube95(page);
+            const saved = await renderState(page);
+            await save(page, database);
+            // No histogram answer arrives, so the restore gives up after 60 s without progress.
+            gate.arm(backendEvent.histogram);
+            await page.evaluate(() => {
+                (window as any).workspaceLoad = (
+                    window as any
+                ).app.loadWorkspace('roundtrip');
+            });
+            expect(
+                await page.evaluate(() => (window as any).workspaceLoad),
+            ).toBe(true);
+            gate.release();
+            const restored = await renderState(page);
+            expect(restored).toMatchObject({
+                isUsingCubeHistogram: false,
+                percentile: -1,
+            });
+            expect(restored.scaleMin).toBeCloseTo(saved.scaleMin, 6);
+            expect(restored.scaleMax).toBeCloseTo(saved.scaleMax, 6);
+            expect((await workspaceWarnings(page)).join('\n')).toContain(
+                'Could not compute the cube histogram of stokes-varying.fits; its percentile range is kept as a custom range',
+            );
+            await evidence(page, info, 'cube-histogram-stall');
+        });
+    });
 });

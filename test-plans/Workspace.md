@@ -1,12 +1,13 @@
 # Workspace test plan
 
-**Source:** [`tests/Workspace.spec.ts`](../tests/Workspace.spec.ts) · **Cases:** 46 · **Project:** `test-group2`
+**Source:** [`tests/Workspace.spec.ts`](../tests/Workspace.spec.ts) · **Cases:** 50 · **Project:** `test-group2`
 
-Regression coverage for `carta-frontend-2` branch `zhenkai/2993_workspace_05`, inspected at `d9050cfc9c`; the cases were written against `zhenkai/2950_workspace_04` at `6a63133f82`, compared with the dev merge-base `582d07963bd625c94ca436d0f0f5b3159811a3ce`. This plan describes assertions, not a passing-test claim.
+Regression coverage for `carta-frontend-2` branch `zhenkai/3013_workspace_06`, inspected at `e795afb6e0`; cases 1–46 were written against `zhenkai/2950_workspace_04` at `6a63133f82`, compared with the dev merge-base `582d07963bd625c94ca436d0f0f5b3159811a3ce`. This plan describes assertions, not a passing-test claim.
 
 ## Setup and checks
 
 - Use the frontend build from this branch and a compatible real CARTA backend. Set `frontend_dir` and `backend_dir` in the ignored `setting.env`.
+- Cases 48–50 use the `HD163296_13CO_2-1_subimage.fits` cube and the 16×16×5×4 `stokes-varying.fits` cube from `test_data`.
 - Generate fixtures with `node test_data/create.mjs`, `node test_data/catalogs/generate-e2e.mjs`, and `node test_data/workspaces/generate.mjs`. The new catalog has 125 deterministic rows, crossing the 50-row preview and subsequent stream chunks. The oversized-selection test generates exactly 100,001 rows in its HTTP response, only for the selection limit boundary.
 - Run each case in a fresh browser context with deterministic startup preferences and the Default layout. Workspace CRUD HTTP calls use an in-memory, per-page database; this exercises frontend persistence payloads without changing existing saved workspaces. FITS and local catalog reads still use the backend.
 - SIMBAD JSON and VizieR VOTable HTTP responses are deterministic. Tests assert successful repeat queries, changed data and request failures without external services.
@@ -59,6 +60,10 @@ npx playwright test tests/Workspace.spec.ts --project=test-group2 --workers=1
 |    44 | Plot stays on its own image                      | Plot a catalog on one image, load another image with its own catalog, bring the first back and close the plotted catalog. The plot shows no catalog rather than one from the other image.                                                                                                                                                    |
 |    45 | Layout names no catalog                          | The saved layout carries no catalog name or per-catalog table setting; plot tabs carry a widget ID and only the plot type, drag mode and borders. A plot restored only from an older-style layout that carries plot columns does not take those columns.                                                                                     |
 |    46 | Applied filters only                             | Apply Flux >=30, then type >=40 without applying it. The save keeps >=30, and the restored table shows >=30 and three filtered rows.                                                                                                                                                                                                         |
+|    47 | Custom colormap colors                           | Set a custom colormap from red to green, save, switch to other colors and viridis, then reopen. Both colors and the custom colormap return and the rendered pixel matches the saved session.                                                                                                                                                 |
+|    48 | Per-cube percentile range                        | Take a 95% range from the cube histogram of a cube and save. Hold the histogram answers while the restore runs: the loading dialog names the cube histogram it waits for. Released, the restore uses the cube histogram again with the same 95% range and no warnings.                                                                       |
+|    49 | Per-cube range in the restored Stokes            | Take the range on Stokes Q of a four-Stokes cube. The restored image is on Q and its cube histogram, computed in Q, gives the saved range again.                                                                                                                                                                                             |
+|    50 | Stalled cube histogram                           | Hold every histogram answer during the restore. After 60 s without progress the restore finishes, keeps the saved range as a custom one with Per-channel, and reports that the cube histogram could not be computed.                                                                                                                         |
 
 ## Boundaries
 
@@ -66,7 +71,7 @@ The HTTP database mock verifies frontend serialization/validation/restore behavi
 
 ## Not covered
 
-These 04 behaviors have no case here:
+These behaviors have no case here:
 
 - Losing the backend connection, or a catalog request that fails to send, ends every catalog's loading state.
 - Reopening the catalog widget from the menu shows a loaded catalog.
@@ -78,3 +83,4 @@ These 04 behaviors have no case here:
 - A plot tab a layout brings back before any catalog is open keeps the plot it was restored with.
 - A file catalog finishing on an image not in front (only a SIMBAD query is covered).
 - Fallback step 1, a plot preferring a catalog on the same image that it already has settings for.
+- A contour dialog using the cube histogram asks for it once a restore has finished (06).
