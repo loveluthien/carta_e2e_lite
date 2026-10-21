@@ -262,6 +262,7 @@ export async function evidence(page: Page, info: TestInfo, name: string) {
 // Event numbers are CARTA protobuf/shared/enums.proto; the wire header is uint16 LE.
 export const backendEvent = {
     image: 21,
+    regionAck: 22,
     histogram: 23,
     catalog: 55,
     rows: 58,

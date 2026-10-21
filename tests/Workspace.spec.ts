@@ -2222,4 +2222,767 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'cube-histogram-stall');
         });
     });
+
+    // Layer 08: profile and analysis widgets keep the image, region, Stokes, zoom and settings they
+    // showed, in the workspace's plotWidgets table keyed by a stable widgetId.
+    test.describe('Profile and analysis widgets', () => {
+        // Look a widget store up by its stable widgetId: docked component IDs change when a layout is applied.
+        const widget = <T>(
+            page: Page,
+            map: string,
+            widgetId: string,
+            read: (store: any) => T,
+        ) =>
+            page.evaluate(
+                ({ map, widgetId, read }) => {
+                    const store = [
+                        ...(window as any).app.widgetsStore[map].values(),
+                    ].find((candidate: any) => candidate.widgetId === widgetId);
+                    return store
+                        ? new Function('w', `return (${read})(w)`)(store)
+                        : undefined;
+                },
+                { map, widgetId, read: read.toString() },
+            ) as Promise<T>;
+        // Add named regions to an image, delete the first so the rest are renumbered on restore, and
+        // wait for the backend to give every region an ID.
+        async function addRegions(
+            page: Page,
+            frameIndex: number,
+            regions: {
+                type: number;
+                points: { x: number; y: number }[];
+                name: string;
+            }[],
+        ) {
+            await page.evaluate(
+                async ({ frameIndex, regions }) => {
+                    const regionSet = (window as any).app.frames[frameIndex]
+                        .regionSet;
+                    const added = [];
+                    for (const region of regions)
+                        added.push(
+                            await regionSet.addRegionAsync(
+                                region.type,
+                                region.points,
+                                0,
+                                region.name,
+                            ),
+                        );
+                    regionSet.deleteRegion(added[0]);
+                },
+                { frameIndex, regions },
+            );
+            return page.evaluate(
+                (frameIndex) =>
+                    Object.fromEntries(
+                        (window as any).app.frames[frameIndex].regionSet.regions
+                            .filter((region: any) => region.name)
+                            .map((region: any) => [
+                                region.name,
+                                region.regionId,
+                            ]),
+                    ),
+                frameIndex,
+            ) as Promise<Record<string, number>>;
+        }
+        const rectangle = (name: string, x: number) => ({
+            type: 3,
+            points: [
+                { x, y: 8 },
+                { x: 4, y: 4 },
+            ],
+            name,
+        });
+
+        test('Keeps stats, histogram and spatial profiler on a background image, renumbered regions and their own Stokes', async ({
+            page,
+        }, info) => {
+            await load(page, 'stokes-varying.fits', true);
+            const saved = await addRegions(page, 1, [
+                rectangle('A', 4),
+                rectangle('B', 8),
+                rectangle('C', 12),
+                {
+                    type: 1,
+                    points: [
+                        { x: 2, y: 2 },
+                        { x: 13, y: 13 },
+                    ],
+                    name: 'L',
+                },
+            ]);
+            expect(Object.keys(saved).sort()).toEqual(['B', 'C', 'L']);
+            await page.evaluate(() =>
+                (window as any).app.widgetsStore.createFloatingWidgetOfType(
+                    'stats',
+                ),
+            );
+            const stats = page.getByTestId('stats-0-content');
+            await stats
+                .getByTestId('image-dropdown')
+                .selectOption({ label: '1: stokes-varying.fits' });
+            await stats
+                .getByTestId('region-dropdown')
+                .selectOption({ label: 'C' });
+            await stats.getByTestId('polarization-dropdown').selectOption('Qz');
+            await page.evaluate(() =>
+                (window as any).app.widgetsStore.createFloatingWidgetOfType(
+                    'histogram',
+                ),
+            );
+            const histogram = page.getByTestId('histogram-0-content');
+            await histogram
+                .getByTestId('image-dropdown')
+                .selectOption({ label: '1: stokes-varying.fits' });
+            await histogram
+                .getByTestId('region-dropdown')
+                .selectOption({ label: 'B' });
+            await histogram
+                .getByTestId('polarization-dropdown')
+                .selectOption('Uz');
+            const spatialId = (await page.evaluate(
+                () =>
+                    [
+                        ...(
+                            window as any
+                        ).app.widgetsStore.spatialProfileWidgets.values(),
+                    ].find((store: any) => store.coordinate === 'x').widgetId,
+            )) as string;
+            const spatial = page.locator('.spatial-profiler-widget').first();
+            await spatial
+                .getByTestId('image-dropdown')
+                .selectOption({ label: '1: stokes-varying.fits' });
+            await spatial
+                .getByTestId('region-dropdown')
+                .selectOption({ label: 'L' });
+            await spatial
+                .getByTestId('polarization-dropdown')
+                .selectOption('U');
+            await activate(page, 'catalog-image.fits');
+            // Author the line width, histogram bounds and bins, and the zooms last: a binding or
+            // Stokes change clears a zoom.
+            await page.evaluate(
+                async ({ spatialId }) => {
+                    const app = (window as any).app;
+                    const line = app.frames[1].regionSet.regions.find(
+                        (region: any) => region.name === 'L',
+                    );
+                    line.setLineRegionSampleWidth(7);
+                    const histogram =
+                        app.widgetsStore.histogramWidgets.get('histogram-0');
+                    const spatial = [
+                        ...app.widgetsStore.spatialProfileWidgets.values(),
+                    ].find((store: any) => store.widgetId === spatialId);
+                    const settled = () =>
+                        histogram.linePlotInitXYBoundaries?.maxXVal >
+                            histogram.linePlotInitXYBoundaries?.minXVal &&
+                        spatial.linePlotInitXYBoundaries?.maxXVal >
+                            spatial.linePlotInitXYBoundaries?.minXVal;
+                    for (let i = 0; i < 100 && !settled(); i++)
+                        await new Promise((resolve) =>
+                            setTimeout(resolve, 100),
+                        );
+                    histogram.setAutoBounds(false);
+                    histogram.setMinPix(histogram.currentMinPix + 0.1);
+                    histogram.setAutoBins(false);
+                    histogram.setNumBins(12);
+                    for (const store of [histogram, spatial]) {
+                        const { minXVal, maxXVal } =
+                            store.linePlotInitXYBoundaries;
+                        const quarter = (maxXVal - minXVal) / 4;
+                        store.setXBounds(minXVal + quarter, maxXVal - quarter);
+                    }
+                },
+                { spatialId },
+            );
+            const before = {
+                histogram: await widget(
+                    page,
+                    'histogramWidgets',
+                    'histogram-0',
+                    (w) => ({
+                        minX: w.minX,
+                        maxX: w.maxX,
+                        minPix: w.currentMinPix,
+                        maxPix: w.currentMaxPix,
+                        bins: w.currentNumBins,
+                    }),
+                ),
+                spatial: await widget(
+                    page,
+                    'spatialProfileWidgets',
+                    spatialId,
+                    (w) => ({
+                        minX: w.minX,
+                        maxX: w.maxX,
+                    }),
+                ),
+            };
+            expect(before.histogram.minX).toBeDefined();
+            expect(before.spatial.minX).toBeDefined();
+
+            const ws = await save(page, database);
+            const sv = ws.files.find(
+                (file: any) => file.source.filename === 'stokes-varying.fits',
+            );
+            expect(ws.plotWidgets['stats-0']).toMatchObject({
+                type: 'stats',
+                imageId: sv.id,
+                regions: [{ imageId: sv.id, regionId: saved.C }],
+                coordinate: 'Qz',
+            });
+            expect(ws.plotWidgets['histogram-0']).toMatchObject({
+                type: 'histogram',
+                imageId: sv.id,
+                regions: [{ imageId: sv.id, regionId: saved.B }],
+                coordinate: 'Uz',
+                minX: before.histogram.minX,
+                maxX: before.histogram.maxX,
+            });
+            expect(ws.plotWidgets['histogram-0'].pixelBounds).toBeDefined();
+            expect(ws.plotWidgets[spatialId]).toMatchObject({
+                type: 'spatial-profiler',
+                stokes: 'U',
+                regions: [{ imageId: sv.id, regionId: saved.L }],
+            });
+            expect(
+                sv.regionsSet.regions.find((region: any) => region.name === 'L')
+                    .lineRegionSampleWidth,
+            ).toBe(7);
+
+            // The restore waits for the backend to number the restored regions before it binds widgets.
+            gate.arm(backendEvent.regionAck);
+            await page.evaluate(() => {
+                (window as any).workspaceLoad = (
+                    window as any
+                ).app.loadWorkspace('roundtrip');
+            });
+            await expect.poll(() => gate.pending).toBeGreaterThan(0);
+            expect(
+                await page.evaluate(
+                    () => (window as any).app.isLoadingWorkspace,
+                ),
+            ).toBe(true);
+            gate.release();
+            expect(
+                await page.evaluate(() => (window as any).workspaceLoad),
+            ).toBe(true);
+
+            expect(
+                await widget(page, 'statsWidgets', 'stats-0', (w) => [
+                    w.effectiveFrame?.filename,
+                    w.effectiveRegion?.name,
+                    w.coordinate,
+                ]),
+            ).toEqual(['stokes-varying.fits', 'C', 'Qz']);
+            await expect(
+                page
+                    .getByTestId('stats-0-content')
+                    .getByTestId('polarization-dropdown'),
+            ).toHaveValue('Qz');
+            // Each widget shows the store the layout restored, not the one it was mounted with.
+            await expect(
+                page
+                    .getByTestId('histogram-0-content')
+                    .getByTestId('polarization-dropdown'),
+            ).toHaveValue('Uz');
+            await expect(
+                page
+                    .locator('.spatial-profiler-widget')
+                    .first()
+                    .getByTestId('polarization-dropdown'),
+            ).toHaveValue('U');
+            expect(
+                await widget(page, 'histogramWidgets', 'histogram-0', (w) => [
+                    w.effectiveFrame?.filename,
+                    w.effectiveRegion?.name,
+                    w.coordinate,
+                    w.isCurrentAutoBounds,
+                    w.isCurrentAutoBins,
+                    w.currentNumBins,
+                ]),
+            ).toEqual(['stokes-varying.fits', 'B', 'Uz', false, false, 12]);
+            expect(
+                await widget(page, 'spatialProfileWidgets', spatialId, (w) => [
+                    w.effectiveFrame?.filename,
+                    w.effectiveRegion?.name,
+                    w.effectiveRegion?.lineRegionSampleWidth,
+                    w.selectedStokes,
+                ]),
+            ).toEqual(['stokes-varying.fits', 'L', 7, 'U']);
+            // The zooms and pixel bounds survive the first data the widgets receive.
+            await expect
+                .poll(() =>
+                    widget(page, 'histogramWidgets', 'histogram-0', (w) => ({
+                        minX: w.minX,
+                        maxX: w.maxX,
+                        minPix: w.currentMinPix,
+                        maxPix: w.currentMaxPix,
+                        bins: w.currentNumBins,
+                    })),
+                )
+                .toEqual(before.histogram);
+            await expect
+                .poll(() =>
+                    widget(page, 'spatialProfileWidgets', spatialId, (w) =>
+                        w.linePlotInitXYBoundaries?.maxXVal >
+                        w.linePlotInitXYBoundaries?.minXVal
+                            ? { minX: w.minX, maxX: w.maxX }
+                            : undefined,
+                    ),
+                )
+                .toEqual(before.spatial);
+            expect(
+                await page.evaluate(
+                    () => (window as any).app.activeFrame.filename,
+                ),
+            ).toBe('catalog-image.fits');
+            expect(await workspaceWarnings(page)).toEqual([]);
+            const resaved = await save(page, database, 'resaved');
+            const resavedImage = resaved.files.find(
+                (file: any) => file.source.filename === 'stokes-varying.fits',
+            );
+            expect(resaved.plotWidgets['stats-0'].regions[0].regionId).toBe(
+                resavedImage.regionsSet.regions.find(
+                    (region: any) => region.name === 'C',
+                ).id,
+            );
+            expect(resaved.plotWidgets['histogram-0'].pixelBounds).toEqual(
+                ws.plotWidgets['histogram-0'].pixelBounds,
+            );
+            await evidence(page, info, 'plot-widget-bindings');
+        });
+
+        test('Restores spectral profiler profiles, colours, rest frame, settings and zoom through renumbered regions', async ({
+            page,
+        }, info) => {
+            await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+            const saved = await addRegions(page, 1, [
+                rectangle('A', 20),
+                rectangle('B', 30),
+                rectangle('C', 40),
+            ]);
+            await page.evaluate(() =>
+                (window as any).app.widgetsStore.createFloatingWidgetOfType(
+                    'spectral-profiler',
+                ),
+            );
+            // Author through the app API: the profiler's dropdowns are popovers that overlap the
+            // other floating widgets. The zoom goes last, as region and coordinate changes clear it.
+            const before = await page.evaluate(
+                async ({ saved }) => {
+                    const app = (window as any).app;
+                    const frame = app.frames[1];
+                    const w = app.widgetsStore.spectralProfileWidgets.get(
+                        'spectral-profiler-0',
+                    );
+                    const selection = w.profileSelectionStore;
+                    // A new profiler resets its single region to the active one, so pick the
+                    // regions in the Region category and drop anything else it holds.
+                    selection.setActiveProfileCategory('Region');
+                    selection.selectRegionMultiMode(saved.B);
+                    selection.selectRegionMultiMode(saved.C);
+                    for (const id of [...selection.selectedRegionIds])
+                        if (id !== saved.B && id !== saved.C)
+                            selection.removeSelectedRegionMultiMode(id);
+                    selection.selectStatSingleMode(5); // RMS
+                    frame.setSpectralCoordinate('Radio velocity (km/s)');
+                    frame.setSpectralSystem('LSRD');
+                    frame.setIntensityUnit('MJy/sr');
+                    w.setSecondaryAxisCursorInfoVisible(true);
+                    w.setXAxisRestFrameEnabled(true);
+                    w.setRestFrameRedshift(0.001);
+                    w.smoothingStore.setType('Boxcar');
+                    w.setSettingsTabId(2); // Smoothing
+                    w.setProfileColor(saved.C, '#ff0000');
+                    const settled = () =>
+                        w.linePlotInitXYBoundaries.maxXVal >
+                        w.linePlotInitXYBoundaries.minXVal;
+                    for (let i = 0; i < 150 && !settled(); i++)
+                        await new Promise((resolve) =>
+                            setTimeout(resolve, 100),
+                        );
+                    const { minXVal, maxXVal, minYVal, maxYVal } =
+                        w.linePlotInitXYBoundaries;
+                    w.setXBounds(
+                        minXVal + (maxXVal - minXVal) / 4,
+                        maxXVal - (maxXVal - minXVal) / 4,
+                    );
+                    w.setYBounds(
+                        minYVal + (maxYVal - minYVal) / 4,
+                        maxYVal - (maxYVal - minYVal) / 4,
+                    );
+                    return {
+                        minX: w.minX,
+                        maxX: w.maxX,
+                        minY: w.minY,
+                        maxY: w.maxY,
+                    };
+                },
+                { saved },
+            );
+            expect(before.maxX).toBeGreaterThan(before.minX);
+
+            const ws = await save(page, database);
+            expect(ws.files[1]).toMatchObject({
+                spectralCoordinate: 'Radio velocity (km/s)',
+                spectralSystem: 'LSRD',
+                intensityUnit: 'MJy/sr',
+            });
+            const savedProfiler = ws.plotWidgets['spectral-profiler-0'];
+            expect(savedProfiler).toMatchObject({
+                type: 'spectral-profiler',
+                profileCategory: 'Region',
+                regionIds: [saved.B, saved.C],
+                restFrameRedshift: 0.001,
+                xAxisRestFrameEnabled: true,
+                ...before,
+            });
+            expect(savedProfiler.profileColors).toContainEqual(
+                expect.objectContaining({ key: saved.C, color: '#ff0000' }),
+            );
+            const layoutText = JSON.stringify(ws.layout);
+            expect(layoutText).not.toMatch(/minXVal|maxXVal|minYVal|maxYVal/);
+            expect(layoutText).not.toMatch(
+                /restFrameRedshift|xAxisRestFrameEnabled/,
+            );
+            const entries: any[] = [];
+            JSON.stringify(ws.layout, (key, value) => {
+                if (
+                    value?.type === 'component' &&
+                    value.id === 'spectral-profiler'
+                )
+                    entries.push(value);
+                return value;
+            });
+            expect(entries[0].widgetSettings).toMatchObject({
+                widgetId: 'spectral-profiler-0',
+                secondaryAxisCursorInfoVisible: true,
+                settingsTabId: 2,
+                smoothing: expect.objectContaining({ type: 'Boxcar' }),
+            });
+
+            await openWorkspace(page);
+            const restored = await widget(
+                page,
+                'spectralProfileWidgets',
+                'spectral-profiler-0',
+                (w) => {
+                    const regions = (window as any).app.frames[1].regionSet
+                        .regions;
+                    const nameOf = (id: number) =>
+                        regions.find((region: any) => region.regionId === id)
+                            ?.name;
+                    const idOf = (name: string) =>
+                        regions.find((region: any) => region.name === name)
+                            ?.regionId;
+                    return {
+                        category: w.profileSelectionStore.activeProfileCategory,
+                        regions:
+                            w.profileSelectionStore.selectedRegionIds.map(
+                                nameOf,
+                            ),
+                        stats: [...w.profileSelectionStore.selectedStatsTypes],
+                        color: w.lineColorMap.get(idOf('C')),
+                        redshift: w.restFrameRedshift,
+                        isXAxisRestFrameEnabled: w.isXAxisRestFrameEnabled,
+                        isSecondaryAxisCursorInfoVisible:
+                            w.isSecondaryAxisCursorInfoVisible,
+                        smoothing: w.smoothingStore.type,
+                        settingsTabId: w.settingsTabId,
+                        cId: idOf('C'),
+                    };
+                },
+            );
+            expect(restored).toEqual({
+                category: 'Region',
+                regions: ['B', 'C'],
+                stats: [5],
+                color: '#ff0000',
+                redshift: 0.001,
+                isXAxisRestFrameEnabled: true,
+                isSecondaryAxisCursorInfoVisible: true,
+                smoothing: 'Boxcar',
+                settingsTabId: 2,
+                cId: expect.any(Number),
+            });
+            // The regions were numbered again on restore, so a restore that skipped the ID map would miss C.
+            expect(restored.cId).not.toBe(saved.C);
+            expect(
+                await page.evaluate(() => {
+                    const frame = (window as any).app.frames[1];
+                    return [
+                        frame.spectralCoordinate,
+                        frame.spectralSystem,
+                        frame.intensityUnit,
+                    ];
+                }),
+            ).toEqual(['Radio velocity (km/s)', 'LSRD', 'MJy/sr']);
+            // The zoom survives the profiles that arrive after the restore.
+            await expect
+                .poll(
+                    () =>
+                        widget(
+                            page,
+                            'spectralProfileWidgets',
+                            'spectral-profiler-0',
+                            (w) =>
+                                w.linePlotInitXYBoundaries.maxXVal >
+                                w.linePlotInitXYBoundaries.minXVal
+                                    ? {
+                                          minX: w.minX,
+                                          maxX: w.maxX,
+                                          minY: w.minY,
+                                          maxY: w.maxY,
+                                      }
+                                    : undefined,
+                        ),
+                    { timeout: 20_000 },
+                )
+                .toEqual(before);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await evidence(page, info, 'spectral-profiler');
+        });
+
+        test('Restores the Stokes analysis widget settings, colours, binding and every plot range', async ({
+            page,
+        }, info) => {
+            await load(page, 'stokes-varying.fits', true);
+            const saved = await addRegions(page, 1, [
+                { type: 0, points: [{ x: 4, y: 4 }], name: 'X' },
+                { type: 0, points: [{ x: 8, y: 8 }], name: 'P' },
+            ]);
+            await page.evaluate(() =>
+                (window as any).app.widgetsStore.createFloatingWidgetOfType(
+                    'stokes',
+                ),
+            );
+            const content = page.getByTestId('stokes-0-content');
+            await content
+                .getByTestId('image-dropdown')
+                .selectOption({ label: '1: stokes-varying.fits' });
+            await content
+                .getByTestId('region-dropdown')
+                .selectOption({ label: 'P' });
+            await expect(content.locator('canvas[role="img"]')).toHaveCount(4);
+            const state = (w: any) => {
+                const ranges: Record<string, number> = {};
+                for (const key of [
+                    'sharedMinX',
+                    'sharedMaxX',
+                    'quMinY',
+                    'quMaxY',
+                    'polIntensityMinY',
+                    'polIntensityMaxY',
+                    'polAngleMinY',
+                    'polAngleMaxY',
+                    'quScatterMinX',
+                    'quScatterMaxX',
+                    'quScatterMinY',
+                    'quScatterMaxY',
+                    'quScatterEqualXmin',
+                    'quScatterEqualXmax',
+                    'quScatterEqualYmin',
+                    'quScatterEqualYmax',
+                ])
+                    ranges[key] = w[key];
+                return {
+                    region: w.effectiveRegion?.name,
+                    colorMap: w.colorMap,
+                    colorPixel: Array.from(w.colorPixel.color.slice(0, 12)),
+                    isInvertedColorMap: w.isInvertedColorMap,
+                    isFractionalPolVisible: w.isFractionalPolVisible,
+                    shouldShowReferenceAxes: w.shouldShowReferenceAxes,
+                    smoothing: w.smoothingStore.type,
+                    settingsTabId: w.settingsTabId,
+                    ranges,
+                };
+            };
+            // Settings first, ranges last: a region or fractional-polarization change clears the ranges.
+            await page.evaluate(() => {
+                const w = (
+                    window as any
+                ).app.widgetsStore.stokesAnalysisWidgets.get('stokes-0');
+                w.setFractionalPolVisible(true);
+                w.setColormap('viridis');
+                w.setInvertedColorMap(true);
+                w.setShowReferenceAxes(false);
+                w.smoothingStore.setType('Boxcar');
+                w.setSettingsTabId(2);
+                w.setSharedXBounds(1, 3);
+                w.setQULinePlotYBounds(-0.5, 0.5);
+                w.setPolIntensityYBounds(0.1, 0.9);
+                w.setPolAngleYBounds(-40, 40);
+                w.setQUScatterPlotXYBounds(-0.4, 0.4, -0.3, 0.3);
+                w.setQUScatterPlotEqualXYBounds(-0.6, 0.6, -0.6, 0.6);
+            });
+            const before = await widget(
+                page,
+                'stokesAnalysisWidgets',
+                'stokes-0',
+                state,
+            );
+            expect(before.region).toBe('P');
+            expect(
+                Object.values(before.ranges).every(
+                    (value) => typeof value === 'number',
+                ),
+            ).toBe(true);
+
+            const ws = await save(page, database);
+            const sv = ws.files.find(
+                (file: any) => file.source.filename === 'stokes-varying.fits',
+            );
+            expect(ws.plotWidgets['stokes-0']).toMatchObject({
+                type: 'stokes',
+                imageId: sv.id,
+                regions: [{ imageId: sv.id, regionId: saved.P }],
+            });
+            const entries: any[] = [];
+            JSON.stringify(ws.layout, (key, value) => {
+                if (value?.type === 'component' && value.id === 'stokes')
+                    entries.push(value);
+                return value;
+            });
+            expect(entries[0].widgetSettings).toMatchObject({
+                widgetId: 'stokes-0',
+                colorMap: 'viridis',
+                invertedColorMap: true,
+                fractionalPolVisible: true,
+                referenceAxesVisible: false,
+                settingsTabId: 2,
+            });
+
+            await openWorkspace(page);
+            // Wait for the plots' first resize, which used to clear the scatter ranges.
+            await expect(
+                page
+                    .getByTestId('stokes-0-content')
+                    .locator('canvas[role="img"]'),
+            ).toHaveCount(4);
+            await expect
+                .poll(() =>
+                    widget(page, 'stokesAnalysisWidgets', 'stokes-0', state),
+                )
+                .toEqual(before);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await evidence(page, info, 'stokes-analysis');
+        });
+
+        test('Falls back to the active image or region, drops the zoom and reports each widget it could not restore', async ({
+            page,
+        }, info) => {
+            await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+            await addRegions(page, 1, [
+                rectangle('A', 20),
+                rectangle('B', 30),
+                rectangle('C', 40),
+            ]);
+            await page.evaluate(async () => {
+                const app = (window as any).app;
+                const widgets = app.widgetsStore;
+                widgets.createFloatingWidgetOfType('stats');
+                widgets.createFloatingWidgetOfType('histogram');
+                widgets.createFloatingWidgetOfType('spectral-profiler');
+                const frame = app.frames[1];
+                const idOf = (name: string) =>
+                    frame.regionSet.regions.find(
+                        (region: any) => region.name === name,
+                    ).regionId;
+                const stats = widgets.statsWidgets.get('stats-0');
+                stats.setFileId(app.frames[0].frameInfo.fileId);
+                const histogram = widgets.histogramWidgets.get('histogram-0');
+                histogram.setFileId(frame.frameInfo.fileId);
+                histogram.setRegionId(frame.frameInfo.fileId, idOf('B'));
+                const spectral = widgets.spectralProfileWidgets.get(
+                    'spectral-profiler-0',
+                );
+                const selection = spectral.profileSelectionStore;
+                selection.setActiveProfileCategory('Region');
+                selection.selectRegionMultiMode(idOf('B'));
+                selection.selectRegionMultiMode(idOf('C'));
+                for (const id of [...selection.selectedRegionIds])
+                    if (id !== idOf('B') && id !== idOf('C'))
+                        selection.removeSelectedRegionMultiMode(id);
+                const settled = () =>
+                    histogram.linePlotInitXYBoundaries?.maxXVal >
+                        histogram.linePlotInitXYBoundaries?.minXVal &&
+                    spectral.linePlotInitXYBoundaries.maxXVal >
+                        spectral.linePlotInitXYBoundaries.minXVal;
+                for (let i = 0; i < 150 && !settled(); i++)
+                    await new Promise((resolve) => setTimeout(resolve, 100));
+                histogram.setAutoBounds(false);
+                histogram.setMinPix(histogram.currentMinPix + 0.001);
+                for (const store of [histogram, spectral]) {
+                    const { minXVal, maxXVal } = store.linePlotInitXYBoundaries;
+                    store.setXBounds(
+                        minXVal + (maxXVal - minXVal) / 4,
+                        maxXVal - (maxXVal - minXVal) / 4,
+                    );
+                }
+            });
+            const ws = await save(page, database);
+            expect(ws.plotWidgets['histogram-0'].pixelBounds).toBeDefined();
+            expect(ws.plotWidgets['histogram-0'].minX).toBeDefined();
+            expect(ws.plotWidgets['spectral-profiler-0'].minX).toBeDefined();
+            ws.files[0].source.filename = 'workspace-missing.fits';
+            ws.files[1].regionsSet.regions =
+                ws.files[1].regionsSet.regions.filter(
+                    (region: any) => region.name !== 'B',
+                );
+            ws.files[1].spectralCoordinate = 'Bogus (km/s)';
+
+            await openWorkspace(page);
+            await dismissRestoreAlert(page);
+            await summaryWarning(page, 'roundtrip');
+            const warnings = (await workspaceWarnings(page)).join('\n');
+            for (const message of [
+                'Could not fully restore the widget stats-0: the image it showed was not restored, so it shows the active image',
+                'Could not fully restore the widget histogram-0: the region it showed was not restored, so it shows the active region',
+                'Could not fully restore the widget spectral-profiler-0: some of the regions whose profiles it showed were not restored',
+                'Could not show HD163296_13CO_2-1_subimage.fits in the spectral coordinate Bogus (km/s)',
+            ])
+                expect(warnings).toContain(message);
+            expect(
+                await widget(page, 'statsWidgets', 'stats-0', (w) => [
+                    w.fileId,
+                    w.effectiveFrame?.filename,
+                ]),
+            ).toEqual([-1, 'HD163296_13CO_2-1_subimage.fits']);
+            expect(
+                await widget(page, 'histogramWidgets', 'histogram-0', (w) => [
+                    w.effectiveFrame?.filename,
+                    w.isCurrentAutoBounds,
+                    w.minX,
+                ]),
+            ).toEqual(['HD163296_13CO_2-1_subimage.fits', true, undefined]);
+            expect(
+                await widget(
+                    page,
+                    'spectralProfileWidgets',
+                    'spectral-profiler-0',
+                    (w) => {
+                        const regions = (window as any).app.activeFrame
+                            .regionSet.regions;
+                        return [
+                            w.profileSelectionStore.selectedRegionIds.map(
+                                (id: number) =>
+                                    regions.find(
+                                        (region: any) => region.regionId === id,
+                                    )?.name,
+                            ),
+                            w.minX,
+                        ];
+                    },
+                ),
+            ).toEqual([['C'], undefined]);
+            expect(
+                await page.evaluate(
+                    () => (window as any).app.activeFrame.spectralCoordinate,
+                ),
+            ).toBeTruthy();
+            await evidence(page, info, 'plot-widget-fallback');
+        });
+    });
 });
