@@ -271,6 +271,10 @@ test.describe('Workspace', () => {
             'file',
         ]);
         expect(workspace.layout.docked).toBeTruthy();
+        // Widget settings travel in the layout: start() styled the spatial profilers.
+        const layoutJson = JSON.stringify(workspace.layout);
+        expect(layoutJson).toContain('"primaryLineColor":"#215db0"');
+        expect(layoutJson).toContain('"lineWidth":3');
         await load(
             page,
             'catalog-angular-size-image.fits',
@@ -289,6 +293,21 @@ test.describe('Workspace', () => {
             )
             .toBe('catalog-image.fits');
         await expect.poll(() => renderedPixelRgb(page, 8, 8)).toEqual(rgb);
+        expect(
+            await page.evaluate(() =>
+                [
+                    ...(
+                        window as any
+                    ).app.widgetsStore.spatialProfileWidgets.values(),
+                ].map((widget: any) => [
+                    widget.primaryLineColor,
+                    widget.lineWidth,
+                ]),
+            ),
+        ).toEqual([
+            ['#215db0', 3],
+            ['#215db0', 3],
+        ]);
         await evidence(page, info, 'images');
         await expect(page.locator('#raster-canvas').first()).toHaveScreenshot(
             'workspace-images.png',
