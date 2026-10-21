@@ -3567,4 +3567,676 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'image-grid-edit');
         });
     });
+
+    // Layer 15: each image's rest frequency, rest frame, beam overlay and offset coordinates, and region visibility.
+    test.describe('Image settings', () => {
+        const imageSettings = (page: Page) =>
+            page.evaluate(() =>
+                (window as any).app.frames.map((frame: any) => {
+                    const beam = frame.overlayBeamSettings;
+                    return {
+                        name: frame.filename,
+                        restFrequency: {
+                            ...frame.restFreqStore.customRestFreq,
+                        },
+                        channel: frame.channel,
+                        beam: frame.beamProperties
+                            ? {
+                                  visible: beam.isVisible,
+                                  color: beam.color,
+                                  type: beam.type,
+                                  width: beam.width,
+                                  shiftX: beam.shiftX,
+                                  shiftY: beam.shiftY,
+                              }
+                            : null,
+                        offset: {
+                            on: frame.isOffsetCoord,
+                            center: frame.offsetCenter && {
+                                ...frame.offsetCenter,
+                            },
+                            skyRefIs: frame.skyRefIs,
+                            matchedTo: frame.spatialReference?.filename,
+                        },
+                        restFrame: {
+                            enabled: frame.isRestFrameEnabled,
+                            redshift: frame.restFrameRedshift,
+                            shiftMode: frame.restFrameShiftMode,
+                            velocityConvention:
+                                frame.restFrameVelocityConvention,
+                            valid: frame.isRestFrameShiftInputValid,
+                        },
+                        regions: frame.regionSet.regions
+                            .filter((region: any) => region.regionId > 0)
+                            .map((region: any) => region.opacity),
+                    };
+                }),
+            );
+        const imageList = async (page: Page) => {
+            await new PlaywrightDevPage(page).selectMenuItem('Widgets', [
+                'Info Panels',
+                'Image List Widget',
+            ]);
+            return page.locator('.layer-list-widget').last();
+        };
+        // Close the floating image list, so the docked one is the only one again.
+        const closeImageList = async (page: Page) => {
+            const lists = await page.locator('.layer-list-widget').count();
+            await page
+                .locator('.floating-widget')
+                .filter({ has: page.locator('.layer-list-widget') })
+                .locator('[data-testid$="-header-close-button"]')
+                .first()
+                .click();
+            await expect(page.locator('.layer-list-widget')).toHaveCount(
+                lists - 1,
+            );
+        };
+        const imageAction = async (page: Page, row: number, action: string) => {
+            const list = await imageList(page);
+            await list
+                .getByTestId(`image-list-${row}-image-name`)
+                .click({ button: 'right' });
+            await page
+                .getByRole('menuitem', { name: action, exact: true })
+                .click();
+        };
+        const closeRestFrequency = async (page: Page) => {
+            const panel = page.locator('.layer-list-settings-panel');
+            await page
+                .locator('.floating-widget')
+                .filter({ has: panel })
+                .locator('[data-testid$="-header-close-button"]')
+                .click();
+            await expect(panel).toBeHidden();
+            await closeImageList(page);
+        };
+        const settingsTab = async (page: Page, name: string) => {
+            await page.getByTestId('image-view-header-settings-button').click();
+            await page
+                .locator('.image-view-settings')
+                .getByRole('tab', { name, exact: true })
+                .click();
+            // The tab shown when the panel opens has no accessible name, so take the panel shown.
+            return page.locator(
+                '.image-view-settings [role="tabpanel"][aria-hidden="false"]',
+            );
+        };
+        const closeSettings = async (page: Page) => {
+            await new PlaywrightDevPage(page).closeWidget(
+                'image-view-floating-settings',
+            );
+            await expect(page.locator('.image-view-settings')).toBeHidden();
+        };
+        // A settings field by its label, which may be followed by whitespace before its info text.
+        const field = (panel: Locator, label: RegExp) => {
+            const text = new RegExp(
+                label.source.replace(/\$$/, '\\s*$'),
+                label.flags,
+            );
+            return panel.locator('.bp6-form-group').filter({
+                has: panel
+                    .page()
+                    .locator('.bp6-label')
+                    .filter({ hasText: text }),
+            });
+        };
+        // Pixels drawn in the beam color on the beam overlay, with their bounding box.
+        const beamPixels = (page: Page, color: string) =>
+            page.evaluate((hex) => {
+                const target = [1, 3, 5].map((i) =>
+                    parseInt(hex.slice(i, i + 2), 16),
+                );
+                let count = 0;
+                const box = [Infinity, Infinity, -Infinity, -Infinity];
+                for (const canvas of document.querySelectorAll<HTMLCanvasElement>(
+                    '.beam-profile-stage canvas',
+                )) {
+                    const { width, height } = canvas;
+                    const data = canvas
+                        .getContext('2d')!
+                        .getImageData(0, 0, width, height).data;
+                    for (let i = 0; i < data.length; i += 4) {
+                        if (
+                            data[i + 3] > 0 &&
+                            target.every(
+                                (v, c) => Math.abs(data[i + c] - v) <= 3,
+                            )
+                        ) {
+                            const x = (i / 4) % width;
+                            const y = Math.floor(i / 4 / width);
+                            count++;
+                            box[0] = Math.min(box[0], x);
+                            box[1] = Math.min(box[1], y);
+                            box[2] = Math.max(box[2], x);
+                            box[3] = Math.max(box[3], y);
+                        }
+                    }
+                }
+                return { count, box };
+            }, color);
+
+        test('Restores a rest frequency, the beam overlay and hidden or dimmed regions', async ({
+            page,
+        }, info) => {
+            const carta = new PlaywrightDevPage(page);
+            await load(page, 'HD163296_13CO_2-1_subimage.fits');
+            await load(page, 'HD163296_C18O_2-1_subimage.fits', true);
+            const list = await imageList(page);
+            expect(
+                await page.evaluate(
+                    () => (window as any).app.spectralMatchingType,
+                ),
+            ).toBe('VRAD');
+            await list.getByTestId('image-list-1-matching-z').click();
+            await expect
+                .poll(() =>
+                    page.evaluate(
+                        () =>
+                            (window as any).app.frames[1].spectralReference
+                                ?.filename,
+                    ),
+                )
+                .toBe('HD163296_13CO_2-1_subimage.fits');
+            await closeImageList(page);
+            await activate(page, 'HD163296_13CO_2-1_subimage.fits');
+            await carta.fillSnippetInput(
+                'app.frames[0].setChannels(55, 0, true);',
+            );
+            await expect
+                .poll(async () => (await imageSettings(page))[0].channel)
+                .toBe(55);
+            const channelBefore = (await imageSettings(page))[1].channel;
+
+            await test.step('rest frequency', async () => {
+                await imageAction(page, 1, 'Set rest frequency');
+                const input = page.getByTestId('rest-freq-input-1');
+                await input.fill('219.5635');
+                await input.press('Enter');
+                await expect(
+                    page.getByTestId('rest-freq-unit-dropdown-1'),
+                ).toHaveValue('GHz');
+                await closeRestFrequency(page);
+            });
+            await expect
+                .poll(async () => (await imageSettings(page))[1].channel)
+                .not.toBe(channelBefore);
+            const channelCustom = (await imageSettings(page))[1].channel;
+            expect(Math.abs(channelCustom - channelBefore)).toBeGreaterThan(5);
+
+            const ids = await page.evaluate(() =>
+                (window as any).app.frames.map((frame: any) =>
+                    String(frame.id),
+                ),
+            );
+            await test.step('beam', async () => {
+                const beam = await settingsTab(page, 'Beam');
+                const image = field(beam, /^Image$/).getByRole('combobox');
+                await image.selectOption(ids[0]);
+                // A swatch saves a named color; a custom one gives the overlay a color to count.
+                await carta.fillSnippetInput(
+                    'app.frames[0].overlayBeamSettings.setColor("#ff00ff");',
+                );
+                await field(beam, /^Type$/)
+                    .getByRole('combobox')
+                    .selectOption('solid');
+                for (const [label, value] of [
+                    [/^Width/, '3'],
+                    [/^Position \(X\)/, '40'],
+                    [/^Position \(Y\)/, '30'],
+                ] as const) {
+                    const input = field(beam, label).getByRole('spinbutton');
+                    await input.fill(value);
+                    await input.press('Tab');
+                }
+                await image.selectOption(ids[1]);
+                await field(beam, /^Visible$/)
+                    .getByRole('checkbox')
+                    .uncheck({ force: true });
+                await closeSettings(page);
+            });
+            const saved = await imageSettings(page);
+            expect(saved[0].beam).toMatchObject({
+                visible: true,
+                type: 'solid',
+                width: 3,
+                shiftX: 40,
+                shiftY: 30,
+            });
+            expect(saved[1].beam!.visible).toBe(false);
+            const color = saved[0].beam!.color as string;
+            expect(color).toMatch(/^#[0-9a-f]{6}$/i);
+            await expect
+                .poll(async () => (await beamPixels(page, color)).count)
+                .toBeGreaterThan(0);
+            const beamBefore = await beamPixels(page, color);
+
+            await test.step('regions', async () => {
+                await carta.fillSnippetInput(
+                    'for (const center of [30, 60, 45]) await app.frames[0].regionSet.addRegionAsync(3, [{x: center, y: center}, {x: 8, y: 8}]);',
+                );
+                await page.getByTestId('region-list-0-header-title').click();
+                const hide = (row: number) =>
+                    page.getByTestId(
+                        `region-list-table-row-${row}-visibility-cell`,
+                    );
+                await hide(2).click();
+                await hide(2).click();
+                await hide(3).click();
+                await expect
+                    .poll(async () => (await imageSettings(page))[0].regions)
+                    .toEqual([0, 0.5, 1]);
+            });
+
+            const workspace = await save(page, database);
+            const [first, second] = workspace.files;
+            expect(first.restFrequency).toBeUndefined();
+            expect(first.restFrame).toBeUndefined();
+            expect(first.offsetCoordinates).toBeUndefined();
+            expect(first.beam).toEqual({ ...saved[0].beam });
+            expect(second.restFrequency).toEqual({
+                value: 219.5635,
+                unit: 'GHz',
+            });
+            expect(second.beam.visible).toBe(false);
+            expect(
+                first.regionsSet.regions.map((region: any) => region.opacity),
+            ).toEqual([0, 0.5, undefined]);
+            expect('opacity' in first.regionsSet.regions[2]).toBe(false);
+
+            await openWorkspace(page);
+            await expect
+                .poll(async () =>
+                    (await imageSettings(page)).map((image: any) => ({
+                        restFrequency: image.restFrequency,
+                        beam: image.beam,
+                        regions: image.regions,
+                    })),
+                )
+                .toEqual([
+                    {
+                        restFrequency: { value: 220.39868, unit: 'GHz' },
+                        beam: saved[0].beam,
+                        regions: [0, 0.5, 1],
+                    },
+                    {
+                        restFrequency: { value: 219.5635, unit: 'GHz' },
+                        beam: saved[1].beam,
+                        regions: [],
+                    },
+                ]);
+            // The matched channel follows the restored rest frequency, so it was set before matching.
+            await expect
+                .poll(async () =>
+                    (await imageSettings(page)).map(
+                        (image: any) => image.channel,
+                    ),
+                )
+                .toEqual([55, channelCustom]);
+            expect(await workspaceWarnings(page)).toEqual([]);
+
+            await imageAction(page, 1, 'Set rest frequency');
+            await expect(page.getByTestId('rest-freq-input-1')).toHaveValue(
+                '219.5635',
+            );
+            await expect(page.getByTestId('rest-freq-input-0')).toHaveValue(
+                '220.39868',
+            );
+            await closeRestFrequency(page);
+            // The restored layout keeps the image list in a tab that is not shown.
+            await imageList(page);
+            await activate(page, 'HD163296_13CO_2-1_subimage.fits');
+            await closeImageList(page);
+            await expect
+                .poll(() => beamPixels(page, color))
+                .toEqual(beamBefore);
+            await page.getByTestId('region-list-0-header-title').click();
+            const cell = (row: number) =>
+                page.getByTestId(
+                    `region-list-table-row-${row}-visibility-cell`,
+                );
+            const iconOpacity = (row: number) =>
+                cell(row)
+                    .locator('.bp6-icon')
+                    .evaluate((icon) => Number(getComputedStyle(icon).opacity));
+            await expect(
+                cell(2).locator('[data-icon="eye-off"]').first(),
+            ).toBeVisible();
+            await expect(
+                cell(3).locator('[data-icon="eye-open"]').first(),
+            ).toBeVisible();
+            await expect(
+                cell(4).locator('[data-icon="eye-open"]').first(),
+            ).toBeVisible();
+            expect(await iconOpacity(3)).toBeCloseTo(0.3, 2);
+            expect(await iconOpacity(4)).toBe(1);
+
+            const resaved = await save(page, database, 'resaved');
+            expect(resaved.files[1].restFrequency).toEqual(
+                second.restFrequency,
+            );
+            expect(resaved.files[0].beam).toEqual(first.beam);
+            expect(
+                resaved.files[0].regionsSet.regions.map((r: any) => r.opacity),
+            ).toEqual([0, 0.5, undefined]);
+
+            // Back on the header value, the rest frequency is not saved.
+            await imageAction(page, 1, 'Set rest frequency');
+            const input = page.getByTestId('rest-freq-input-1');
+            await input.fill('219.56036');
+            await input.press('Enter');
+            await closeRestFrequency(page);
+            const reset = await save(page, database, 'reset');
+            expect(reset.files[1].restFrequency).toBeUndefined();
+            await evidence(page, info, 'image-settings');
+        });
+
+        test('Restores offset coordinates on the reference image and passes them to the image matched to it', async ({
+            page,
+        }, info) => {
+            const carta = new PlaywrightDevPage(page);
+            await load(page, 'cube.fits');
+            await load(page, 'matching-cube.fits', true);
+            const list = await imageList(page);
+            await list.getByTestId('image-list-1-matching-xy').click();
+            await expect
+                .poll(
+                    async () => (await imageSettings(page))[1].offset.matchedTo,
+                )
+                .toBe('cube.fits');
+            await closeImageList(page);
+            await activate(page, 'cube.fits');
+            await carta.fillSnippetInput('app.frames[0].setCenter(5, 5);');
+
+            const viewer = page.getByTestId('viewer-div');
+            await viewer.hover();
+            await page.getByTestId('overlay-coordinate-button').click();
+            await page
+                .getByRole('checkbox', { name: 'Offset', exact: true })
+                .check({ force: true });
+            await page
+                .getByRole('button', { name: 'Pole', exact: true })
+                .click();
+            await page.keyboard.press('Escape');
+            await carta.fillSnippetInput(
+                'app.frames[0].setOffsetCenter(11, 4);',
+            );
+            const before = await imageSettings(page);
+            expect(before[0].offset).toEqual({
+                on: true,
+                center: { x: 11, y: 4 },
+                skyRefIs: 1,
+                matchedTo: undefined,
+            });
+            expect(before[1].offset.on).toBe(true);
+            const secondaryCenter = before[1].offset.center;
+
+            const workspace = await save(page, database);
+            expect(workspace.files[0].offsetCoordinates).toEqual({
+                center: { x: 11, y: 4 },
+                skyRefIs: 1,
+            });
+            // A matched image takes the offset of its reference, so its own is not saved.
+            expect(workspace.files[1].offsetCoordinates).toBeUndefined();
+            expect(workspace.files[1].references.spatial).toBe(
+                workspace.files[0].id,
+            );
+            const edited = database.copy('roundtrip', 'matched-offset');
+            edited.files[1].offsetCoordinates = {
+                center: { x: 2, y: 2 },
+                skyRefIs: 0,
+            };
+
+            await openWorkspace(page, 'matched-offset');
+            await expect
+                .poll(async () =>
+                    (await imageSettings(page)).map(
+                        (image: any) => image.offset,
+                    ),
+                )
+                .toEqual([
+                    before[0].offset,
+                    {
+                        on: true,
+                        center: secondaryCenter,
+                        skyRefIs: 1,
+                        matchedTo: 'cube.fits',
+                    },
+                ]);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await activate(page, 'cube.fits');
+            await viewer.hover();
+            await page.getByTestId('overlay-coordinate-button').click();
+            await expect(
+                page.getByRole('checkbox', { name: 'Offset', exact: true }),
+            ).toBeChecked();
+            await expect(
+                page.getByRole('button', { name: 'Pole', exact: true }),
+            ).toHaveClass(/bp6-active/);
+            await page.keyboard.press('Escape');
+            const panZoom = await settingsTab(page, 'Pan and Zoom');
+            await expect(
+                field(panZoom, /^Offset coordinates$/).getByRole('checkbox'),
+            ).toBeChecked();
+            await closeSettings(page);
+
+            const resaved = await save(page, database, 'resaved');
+            expect(resaved.files[0].offsetCoordinates).toEqual(
+                workspace.files[0].offsetCoordinates,
+            );
+            expect(resaved.files[1].offsetCoordinates).toBeUndefined();
+            await evidence(page, info, 'offset-coordinates');
+        });
+
+        test('Restores the rest frame of a PV image and saves a rejected shift as not applied', async ({
+            page,
+        }, info) => {
+            await load(page, 'pv-freq.fits');
+            expect(
+                await page.evaluate(() => {
+                    const frame = (window as any).app.activeFrame;
+                    return [
+                        frame.isPVImage,
+                        frame.isRestFrameSupported,
+                        !!frame.beamProperties,
+                    ];
+                }),
+            ).toEqual([true, true, false]);
+            const toggle = page.getByTestId(
+                'image-view-settings-rest-frame-toggle',
+            );
+            const mode = page.getByTestId(
+                'image-view-settings-rest-frame-shift-mode-dropdown',
+            );
+            const convention = page.getByTestId(
+                'image-view-settings-rest-frame-velocity-convention-dropdown',
+            );
+            const velocity = page.getByTestId(
+                'image-view-settings-rest-frame-radial-velocity-input',
+            );
+            const redshift = page.getByTestId(
+                'image-view-settings-rest-frame-redshift-input',
+            );
+            const frameState = async () =>
+                (await imageSettings(page))[0].restFrame;
+
+            await settingsTab(page, 'Conversion');
+            await toggle.locator('..').click();
+            await expect(toggle).toBeChecked();
+            await mode.selectOption('radial-velocity');
+            await convention.selectOption('optical');
+            await velocity.fill('1000');
+            await velocity.press('Tab');
+            await expect
+                .poll(async () => (await frameState()).redshift)
+                .toBeGreaterThan(0);
+            const z = (await frameState()).redshift;
+            expect(z).toBeCloseTo(1000 / 299792.458, 6);
+            await closeSettings(page);
+
+            const good = await save(page, database, 'rest-frame');
+            expect(good.files[0].restFrame).toEqual({
+                enabled: true,
+                redshift: z,
+                shiftMode: 'radial-velocity',
+                velocityConvention: 'optical',
+            });
+            // A PV image draws no beam, even with beam keywords.
+            expect(good.files[0].beam).toBeUndefined();
+            expect(good.files[0].offsetCoordinates).toBeUndefined();
+
+            await settingsTab(page, 'Conversion');
+            await mode.selectOption('redshift');
+            await redshift.fill('-2');
+            await redshift.press('Tab');
+            await expect(
+                page
+                    .locator('.image-view-settings')
+                    .getByText(/Correction is temporarily using z = 0/),
+            ).toBeVisible();
+            expect(await frameState()).toMatchObject({
+                enabled: true,
+                valid: false,
+            });
+            await expect(toggle).toBeChecked();
+            await closeSettings(page);
+            const rejected = await save(page, database, 'rest-frame-rejected');
+            expect(rejected.files[0].restFrame).toEqual({
+                enabled: false,
+                redshift: z,
+                shiftMode: 'redshift',
+                velocityConvention: 'optical',
+            });
+
+            // The controls also set the defaults new images start from, so restore a convention they did not choose.
+            const relativistic = database.copy(
+                'rest-frame',
+                'rest-frame-relativistic',
+            );
+            relativistic.files[0].restFrame.velocityConvention = 'relativistic';
+            await openWorkspace(page, 'rest-frame-relativistic');
+            await expect.poll(frameState).toEqual({
+                enabled: true,
+                redshift: z,
+                shiftMode: 'radial-velocity',
+                velocityConvention: 'relativistic',
+                valid: true,
+            });
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await settingsTab(page, 'Conversion');
+            await expect(toggle).toBeChecked();
+            await expect(mode).toHaveValue('radial-velocity');
+            await expect(convention).toHaveValue('relativistic');
+            const factor = (1 + z) ** 2;
+            expect(Number(await velocity.inputValue())).toBeCloseTo(
+                (299792.458 * (factor - 1)) / (factor + 1),
+                1,
+            );
+            await closeSettings(page);
+            await info.attach('rest-frame-viewer', {
+                body: await page.getByTestId('viewer-div').screenshot(),
+                contentType: 'image/png',
+            });
+
+            await openWorkspace(page, 'rest-frame-rejected');
+            await expect.poll(frameState).toEqual({
+                enabled: false,
+                redshift: z,
+                shiftMode: 'redshift',
+                velocityConvention: 'optical',
+                valid: true,
+            });
+            expect(
+                await page.evaluate(
+                    () => (window as any).app.activeFrame.isRestFrameActive,
+                ),
+            ).toBe(false);
+            await settingsTab(page, 'Conversion');
+            await expect(toggle).not.toBeChecked();
+            await closeSettings(page);
+            expect(await workspaceWarnings(page)).toEqual([]);
+        });
+
+        test('Reports saved image settings an image cannot take and restores the rest', async ({
+            page,
+        }, info) => {
+            await load(page, 'cube.fits');
+            await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+            await load(page, 'pv-freq.fits', true);
+            await new PlaywrightDevPage(page).fillSnippetInput(
+                'app.frames[1].overlayBeamSettings.setColor("#00ff00");',
+            );
+            const workspace = await save(page, database);
+            const [cube, cube13co, pv] = workspace.files;
+            for (const file of workspace.files)
+                expect(file.references.spatial).toBeUndefined();
+            expect(cube.beam).toBeUndefined();
+            expect(cube.restFrame).toBeUndefined();
+            expect(cube13co.beam.color).toBe('#00ff00');
+            expect(pv.beam).toBeUndefined();
+            expect(pv.restFrame.enabled).toBe(false);
+
+            const edited = database.copy('roundtrip', 'unrestorable');
+            const [editedCube, edited13co, editedPv] = edited.files;
+            editedCube.beam = {
+                visible: true,
+                color: '#ff0000',
+                type: 'solid',
+                width: 2,
+                shiftX: 0,
+                shiftY: 0,
+            };
+            editedCube.restFrame = {
+                enabled: true,
+                redshift: 0.1,
+                shiftMode: 'redshift',
+                velocityConvention: 'radio',
+            };
+            editedCube.offsetCoordinates = {
+                center: { x: 3, y: 12 },
+                skyRefIs: 1,
+            };
+            // Disabled, so a rest frame the image cannot take is dropped without a report.
+            edited13co.restFrame = {
+                enabled: false,
+                redshift: 0,
+                shiftMode: 'redshift',
+                velocityConvention: 'radio',
+            };
+            editedPv.offsetCoordinates = {
+                center: { x: 5, y: 5 },
+                skyRefIs: 0,
+            };
+
+            await openWorkspace(page, 'unrestorable');
+            expect(
+                (await workspaceWarnings(page)).filter((message: string) =>
+                    message.startsWith('Could not'),
+                ),
+            ).toEqual([
+                'Could not show cube.fits with its rest frame or its beam',
+                'Could not show pv-freq.fits with offset coordinates',
+            ]);
+            await expect(page.locator('.bp6-toast')).toHaveCount(1);
+            const restored = await imageSettings(page);
+            expect(restored.map((image: any) => image.name)).toEqual([
+                'cube.fits',
+                'HD163296_13CO_2-1_subimage.fits',
+                'pv-freq.fits',
+            ]);
+            expect(restored[0].beam).toBeNull();
+            expect(restored[0].restFrame.enabled).toBe(false);
+            expect(restored[0].offset).toEqual({
+                on: true,
+                center: { x: 3, y: 12 },
+                skyRefIs: 1,
+                matchedTo: undefined,
+            });
+            expect(restored[1].beam!.color).toBe('#00ff00');
+            expect(restored[1].restFrame.enabled).toBe(false);
+            expect(restored[2].offset.on).toBe(false);
+            await activate(page, 'cube.fits');
+            await evidence(page, info, 'image-settings-fallback');
+        });
+    });
 });
