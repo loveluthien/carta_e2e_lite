@@ -86,7 +86,7 @@ region.setColor("#ffffff");
 const file = await app.openFile("./${fixtureRelativePath}", "M17_SWex.fits");
 
 // Create a spectral profile settings widget
-app.widgetsStore.createFloatingSpectralProfilerWidget();
+app.widgetsStore.createFloatingWidgetOfType("spectral-profiler");
 app.widgetsStore.createFloatingSettingsWidget("", "spectral-profiler-0", "spectral-profiler");
 
 // Get the SpectralProfileWidgetStore object
@@ -123,7 +123,7 @@ const file = await app.openFile("./${fixtureRelativePath}", "M17_SWex.fits");
 const region = await file.regionSet.addRegionAsync(1, [{x: 180, y: 180}, {x: 350, y: 350}]);
 
 // Create a pv generator widget
-app.widgetsStore.createFloatingPvGeneratorWidget();
+app.widgetsStore.createFloatingWidgetOfType("pv-generator");
 
 // Get the PvGeneratorWidgetStore object
 const pvGeneratorWidget = app.widgetsStore.pvGeneratorWidgets.get("pv-generator-0");
