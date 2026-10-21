@@ -2015,9 +2015,12 @@ blend.addSelectedFrame(app.frames[1]);
         async function usePerCube95(page: Page) {
             await page.getByTestId('histogram-mode-dropdown').click();
             await page.getByRole('menuitem', { name: 'Per-cube' }).click();
-            const alert = page.getByRole('alertdialog');
-            if (await alert.isVisible().catch(() => false))
-                await alert.getByRole('button').first().click();
+            // Only images without a precomputed cube histogram warn first.
+            await page
+                .getByRole('alertdialog')
+                .getByRole('button', { name: 'OK' })
+                .click({ timeout: 1000 })
+                .catch(() => {});
             await expect
                 .poll(async () => (await renderState(page)).progress)
                 .toBe(1);
@@ -2035,12 +2038,16 @@ blend.addSelectedFrame(app.frames[1]);
         test('Restores both colors of a custom colormap', async ({
             page,
         }, info) => {
+            const defaultRgb = await renderedPixelRgb(page, 8, 8);
             await new PlaywrightDevPage(page).fillSnippetInput(
                 'const config = app.activeFrame.renderConfig; config.setColorMap("custom"); config.setCustomHexStart("#ff0000"); config.setCustomHexEnd("#00ff00");',
             );
             await expect
                 .poll(async () => (await renderState(page)).colorMap)
                 .toBe('custom');
+            await expect
+                .poll(() => renderedPixelRgb(page, 8, 8))
+                .not.toEqual(defaultRgb);
             const rgb = await renderedPixelRgb(page, 8, 8);
             const workspace = await save(page, database);
             expect(workspace.files[0].renderConfig).toMatchObject({
@@ -2051,6 +2058,9 @@ blend.addSelectedFrame(app.frames[1]);
             await new PlaywrightDevPage(page).fillSnippetInput(
                 'const config = app.activeFrame.renderConfig; config.setCustomHexStart("#000000"); config.setCustomHexEnd("#ffffff"); config.setColorMap("viridis");',
             );
+            await expect
+                .poll(() => renderedPixelRgb(page, 8, 8))
+                .not.toEqual(rgb);
             await openWorkspace(page);
             expect(await renderState(page)).toMatchObject({
                 colorMap: 'custom',
@@ -2099,7 +2109,7 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'cube-histogram');
         });
 
-        test('Recomputes the cube histogram in the restored Stokes', async ({
+        test('Recomputes the cube histogram of a background image in its restored Stokes', async ({
             page,
         }, info) => {
             await load(page, 'stokes-varying.fits');
@@ -2117,25 +2127,44 @@ blend.addSelectedFrame(app.frames[1]);
                 .toBe(1);
             await usePerCube95(page);
             const saved = await renderState(page);
+            await load(page, 'cube.fits', true);
+            await activate(page, 'cube.fits');
             await save(page, database);
             await openWorkspace(page);
+            // Read the Q image while it is still behind the cube, so nothing has asked for its Stokes since.
+            const background = () =>
+                page.evaluate(() => {
+                    const frame = (window as any).app.frames.find(
+                        (f: any) => f.filename === 'stokes-varying.fits',
+                    );
+                    const config = frame.renderConfig;
+                    return {
+                        stokes: frame.requiredPolarizationIndex,
+                        isUsingCubeHistogram: config.isUsingCubeHistogram,
+                        progress: config.cubeHistogramProgress,
+                        percentile: config.selectedPercentileVal,
+                        scaleMin: config.scaleMinVal,
+                        scaleMax: config.scaleMaxVal,
+                    };
+                });
             expect(
                 await page.evaluate(
-                    () =>
-                        (window as any).app.activeFrame
-                            .requiredPolarizationIndex,
+                    () => (window as any).app.activeFrame.filename,
                 ),
-            ).toBe(1);
+            ).toBe('cube.fits');
             await expect
-                .poll(async () => (await renderState(page)).progress)
+                .poll(async () => (await background()).progress)
                 .toBe(1);
-            const restored = await renderState(page);
+            const restored = await background();
             expect(restored).toMatchObject({
+                stokes: 1,
                 isUsingCubeHistogram: true,
                 percentile: 95,
             });
             expect(restored.scaleMin).toBeCloseTo(saved.scaleMin, 6);
             expect(restored.scaleMax).toBeCloseTo(saved.scaleMax, 6);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await activate(page, 'stokes-varying.fits');
             await evidence(page, info, 'cube-histogram-stokes');
         });
 
@@ -2163,6 +2192,9 @@ blend.addSelectedFrame(app.frames[1]);
                 isUsingCubeHistogram: false,
                 percentile: -1,
             });
+            await expect(
+                page.getByTestId('histogram-mode-dropdown'),
+            ).toContainText('Per-channel');
             expect(restored.scaleMin).toBeCloseTo(saved.scaleMin, 6);
             expect(restored.scaleMax).toBeCloseTo(saved.scaleMax, 6);
             expect((await workspaceWarnings(page)).join('\n')).toContain(
