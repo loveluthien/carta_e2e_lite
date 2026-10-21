@@ -64,7 +64,12 @@ async function plotValues(page: Page) {
         };
     });
 }
-async function plot(page: Page, type: 'histogram' | 'scatter') {
+async function plot(
+    page: Page,
+    type: 'histogram' | 'scatter',
+    x = 'Flux',
+    y = 'Size',
+) {
     await choose(
         page,
         catalog(page).getByTestId('catalog-rendering-type-dropdown'),
@@ -73,47 +78,134 @@ async function plot(page: Page, type: 'histogram' | 'scatter') {
     await choose(
         page,
         catalog(page).getByTestId('catalog-rendering-column-x-dropdown'),
-        'Flux',
+        x,
     );
     if (type === 'scatter')
         await choose(
             page,
             catalog(page).getByTestId('catalog-rendering-column-y-dropdown'),
-            'Size',
+            y,
         );
     await catalog(page).getByTestId('catalog-plot-button').click();
     await expect(graph(page, type).locator('canvas').first()).toBeVisible();
 }
-async function selectPlotPoint(page: Page) {
-    const target = graph(page, 'scatter');
-    // Map the data point (30, 8) through the scatter plot's Chart.js chart area, as its click handler does.
-    const position = await target
+// Map a data point through the scatter plot's Chart.js chart area, as its click handler does.
+async function plotPixel(page: Page, x: number, y: number) {
+    return graph(page, 'scatter')
         .locator('canvas')
         .first()
-        .evaluate((canvas: any) => {
-            let fiber =
-                canvas[
-                    Object.keys(canvas).find((key) =>
-                        key.startsWith('__reactFiber$'),
-                    )!
-                ];
-            while (fiber && !fiber.stateNode?.chartArea) fiber = fiber.return;
-            const { chartArea, props } = fiber.stateNode;
-            return {
-                x:
-                    chartArea.left +
-                    ((30 - props.xMin) / (props.xMax - props.xMin)) *
-                        (chartArea.right - chartArea.left),
-                y:
-                    chartArea.bottom -
-                    ((8 - props.yMin) / (props.yMax - props.yMin)) *
-                        (chartArea.bottom - chartArea.top),
-            };
-        });
-    await target.locator('.annotation-stage').click({ position });
+        .evaluate(
+            (canvas: any, { x, y }) => {
+                let fiber =
+                    canvas[
+                        Object.keys(canvas).find((key) =>
+                            key.startsWith('__reactFiber$'),
+                        )!
+                    ];
+                while (fiber && !fiber.stateNode?.chartArea)
+                    fiber = fiber.return;
+                const { chartArea, props } = fiber.stateNode;
+                return {
+                    x:
+                        chartArea.left +
+                        ((x - props.xMin) / (props.xMax - props.xMin)) *
+                            (chartArea.right - chartArea.left),
+                    y:
+                        chartArea.bottom -
+                        ((y - props.yMin) / (props.yMax - props.yMin)) *
+                            (chartArea.bottom - chartArea.top),
+                };
+            },
+            { x, y },
+        );
+}
+// Floating table widgets can cover the plot; bring the plot widget to the front first.
+async function raisePlot(page: Page) {
+    await page
+        .getByText(/^Catalog 2D scatter/)
+        .first()
+        .click();
+}
+async function clickPlotPoint(page: Page, x: number, y: number) {
+    await raisePlot(page);
+    await graph(page, 'scatter')
+        .locator('.annotation-stage')
+        .click({ position: await plotPixel(page, x, y) });
+}
+async function selectPlotPoint(page: Page) {
+    await clickPlotPoint(page, 30, 8);
     await expect
         .poll(async () => (await catalogState(page))[0]?.selected)
         .toEqual([2]);
+}
+// Drag a selection box around data points. The drag starts at the box corner inside the chart area,
+// since a press outside it is ignored; the far corner may leave the area and is clamped to it.
+async function boxSelect(
+    page: Page,
+    from: [number, number],
+    to: [number, number],
+) {
+    await raisePlot(page);
+    const stage = graph(page, 'scatter').locator('.annotation-stage');
+    const box = (await stage.boundingBox())!;
+    const low = await plotPixel(page, ...from);
+    const high = await plotPixel(page, ...to);
+    const pad = 6;
+    await page.mouse.move(box.x + high.x + pad, box.y + high.y - pad);
+    await page.mouse.down();
+    await page.mouse.move(box.x + low.x - pad, box.y + low.y + pad, {
+        steps: 5,
+    });
+    await page.mouse.up();
+}
+async function dismissRestoreAlert(page: Page) {
+    const alert = page.getByRole('alertdialog');
+    await alert.getByRole('button', { name: 'OK' }).click();
+    await expect(alert).toBeHidden();
+}
+async function catalogFileId(page: Page, name: string) {
+    return page.evaluate(
+        (name) =>
+            [
+                ...(
+                    window as any
+                ).app.catalogStore.catalogProfileStores.entries(),
+            ].find(
+                ([, profile]: any) =>
+                    profile.catalogInfo.fileInfo.name === name,
+            )?.[0] as number | undefined,
+        name,
+    );
+}
+// Which catalog each table and plot widget shows, with the shown plot's columns and fit.
+async function widgetState(page: Page) {
+    return page.evaluate(() => {
+        const app = (window as any).app;
+        const bindings = app.catalogStore.widgetBindings;
+        return {
+            tables: [...app.widgetsStore.catalogWidgets.keys()].map(
+                (id: string) => bindings.catalogOf(id),
+            ),
+            plots: bindings.componentIds().map((id: string) => {
+                const shown = bindings.displayedForComponent(id);
+                const widget =
+                    shown?.widgetId === undefined
+                        ? undefined
+                        : app.widgetsStore.catalogPlotWidgets.get(
+                              shown.widgetId,
+                          );
+                return {
+                    catalog: shown?.catalogFileId,
+                    x: widget?.xColumnName,
+                    y: widget?.yColumnName,
+                    isFittingEnabled: widget?.isFittingEnabled,
+                    slope: widget?.isFittingResultVisible
+                        ? widget.fitting.slope
+                        : undefined,
+                };
+            }),
+        };
+    });
 }
 async function summaryWarning(page: Page, name: string) {
     await expect(
@@ -1211,5 +1303,643 @@ app.updateActiveImageByFrame(first);
             .poll(() => canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]))
             .toBeGreaterThan(0);
         await evidence(page, info, 'references-and-blend');
+    });
+
+    // Restoring locks the UI with no Cancel, so these act through the UI only before or after a
+    // restore and use the app API for anything that must happen while one runs.
+    test.describe('Restore edge cases', () => {
+        test('Drops a catalog that cannot be restored and saves the fallback widgets', async ({
+            page,
+        }, info) => {
+            await importCatalog(page);
+            await plot(page, 'scatter');
+            await importCatalog(page, 'catalog-pixel.vot');
+            const sky = (await catalogFileId(page, 'catalog-sky.vot'))!;
+            await page.evaluate((sky) => {
+                const app = (window as any).app;
+                const bindings = app.catalogStore.widgetBindings;
+                for (const id of app.widgetsStore.catalogWidgets.keys())
+                    bindings.show(id, sky);
+            }, sky);
+            const workspace = await save(page, database);
+            const missing = workspace.catalogs.find(
+                (entry: any) => entry.source.filename === 'catalog-sky.vot',
+            );
+            const remaining = workspace.catalogs.find(
+                (entry: any) => entry.source.filename === 'catalog-pixel.vot',
+            );
+            expect(
+                Object.values(workspace.catalogWidgets).map(
+                    (widget: any) => widget.catalogId,
+                ),
+            ).toEqual([missing.id, missing.id]);
+            missing.source.filename = 'workspace-missing.vot';
+            await openWorkspace(page);
+            await dismissRestoreAlert(page);
+            expect(await catalogState(page)).toHaveLength(1);
+            const pixel = await catalogFileId(page, 'catalog-pixel.vot');
+            const state = await widgetState(page);
+            expect(state.tables).toEqual([pixel]);
+            expect(state.plots.map((plot) => plot.catalog)).toEqual([pixel]);
+            await summaryWarning(page, 'roundtrip');
+            const warnings = (await workspaceWarnings(page)).join('\n');
+            expect(warnings).toContain(
+                'Could not load the catalog workspace-missing.vot',
+            );
+            expect(warnings).toContain(
+                'workspace-missing.vot is unavailable; it is showing the catalog catalog-pixel.vot instead',
+            );
+            const resaved = await save(page, database, 'fallback-resaved');
+            expect(
+                resaved.catalogs.map((entry: any) => entry.source.filename),
+            ).toEqual(['catalog-pixel.vot']);
+            expect(
+                Object.values(resaved.catalogWidgets).map(
+                    (widget: any) => widget.catalogId,
+                ),
+            ).toEqual([remaining.id, remaining.id]);
+            await evidence(page, info, 'missing-catalog');
+        });
+
+        test('Puts the first restored image in front when the saved front image is missing', async ({
+            page,
+        }, info) => {
+            await importCatalog(page);
+            await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+            await importCatalog(page, 'catalog-pixel.vot');
+            await new PlaywrightDevPage(page).fillSnippetInput(`
+const blend = app.imageViewConfigStore.createColorBlending();
+while (blend.selectedFrames.length) blend.deleteSelectedFrame(0);
+blend.addSelectedFrame(app.frames[1]);
+`);
+            await load(
+                page,
+                'catalog-angular-size-image.fits',
+                true,
+                catalogFolder,
+            );
+            const workspace = await save(page, database);
+            const front = workspace.files.find(
+                (file: any) => file.id === workspace.selectedFile,
+            );
+            expect(front.source.filename).toBe(
+                'catalog-angular-size-image.fits',
+            );
+            front.source.filename = 'workspace-missing.fits';
+            await openWorkspace(page);
+            await dismissRestoreAlert(page);
+            await expect
+                .poll(() =>
+                    page.evaluate(
+                        () => (window as any).app.activeFrame?.filename,
+                    ),
+                )
+                .toBe('catalog-image.fits');
+            expect(
+                await page.evaluate(() => (window as any).app.activeImage.type),
+            ).toBe(0);
+            await expect
+                .poll(() =>
+                    page.evaluate(() =>
+                        [
+                            ...(
+                                window as any
+                            ).app.catalogStore.catalogProfileStores.values(),
+                        ].map((profile: any) => profile.numVisibleRows),
+                    ),
+                )
+                .toEqual([5, 5]);
+            await expect(
+                catalog(page).getByTestId('catalog-table-filtering-info'),
+            ).toContainText('total 5 entries');
+            const resaved = await save(page, database, 'front-resaved');
+            expect(resaved.selectedFile).toBe(workspace.files[0].id);
+            expect(resaved.colorBlendingImages).toHaveLength(1);
+            await evidence(page, info, 'missing-front');
+        });
+
+        test('Starts a plot with defaults when its catalog is missing and reports unusable plot columns', async ({
+            page,
+        }, info) => {
+            await importCatalog(page);
+            await plot(page, 'scatter');
+            const workspace = await save(page, database);
+            const plotEntry: any = Object.values(workspace.catalogWidgets).find(
+                (widget: any) => widget.type === 'catalog-plot',
+            );
+            expect(plotEntry).toMatchObject({
+                xColumnName: 'Flux',
+                yColumnName: 'Size',
+            });
+            Object.assign(plotEntry, {
+                xColumnName: 'MissingColumn',
+                yColumnName: 'Name',
+            });
+            await openWorkspace(page);
+            await summaryWarning(page, 'roundtrip');
+            expect((await workspaceWarnings(page)).join('\n')).toMatch(
+                /Could not fully restore catalog plot \S+ for the catalog catalog-sky\.vot: column MissingColumn, column Name is unavailable/,
+            );
+            const restored = (await widgetState(page)).plots[0];
+            expect([restored.x, restored.y]).not.toContain('MissingColumn');
+            expect([restored.x, restored.y]).not.toContain('Name');
+
+            // A plot whose catalog is missing falls back without its saved columns.
+            Object.assign(plotEntry, {
+                xColumnName: 'Size',
+                yColumnName: 'Flux',
+            });
+            workspace.catalogs.push({
+                ...structuredClone(workspace.catalogs[0]),
+                id: workspace.catalogs[0].id + 100,
+                source: {
+                    ...workspace.catalogs[0].source,
+                    filename: 'catalog-pixel.vot',
+                },
+                displayConfig: undefined,
+                selection: undefined,
+            });
+            workspace.catalogs[0].source.filename = 'workspace-missing.vot';
+            await openWorkspace(page);
+            await dismissRestoreAlert(page);
+            const fallback = (await widgetState(page)).plots[0];
+            expect(fallback.catalog).toBe(
+                await catalogFileId(page, 'catalog-pixel.vot'),
+            );
+            expect([fallback.x, fallback.y]).not.toEqual(['Size', 'Flux']);
+            expect((await workspaceWarnings(page)).join('\n')).toMatch(
+                /Could not restore catalog plot \S+: the catalog workspace-missing\.vot is unavailable/,
+            );
+            await evidence(page, info, 'plot-columns');
+        });
+
+        test('Refits a linear fit to the selection and restores it against the restored selection', async ({
+            page,
+        }, info) => {
+            await importCatalog(page, 'catalog-pixel.vot');
+            await plot(page, 'scatter', 'Flux', 'xcentroid');
+            const fit = page.getByTestId('catalog-plot-widget-fit-button');
+            const slope = async () => (await widgetState(page)).plots[0].slope;
+            await fit.click();
+            await expect.poll(slope).toBeCloseTo(0.51, 5);
+            await boxSelect(page, [10, 3], [20, 8]);
+            await expect
+                .poll(async () => (await catalogState(page))[0].selected)
+                .toEqual([0, 1]);
+            await expect.poll(slope).toBeCloseTo(0.5, 5);
+            await clickPlotPoint(page, 30, 12);
+            await expect
+                .poll(async () => (await catalogState(page))[0].selected)
+                .toEqual([2]);
+            await expect.poll(slope).toBeUndefined();
+            expect((await widgetState(page)).plots[0].isFittingEnabled).toBe(
+                true,
+            );
+            await boxSelect(page, [10, 3], [30, 12]);
+            await expect
+                .poll(async () => (await catalogState(page))[0].selected)
+                .toEqual([0, 1, 2]);
+            await expect.poll(slope).toBeCloseTo(0.45, 5);
+            await boxSelect(page, [10, 3], [20, 8]);
+            await expect.poll(slope).toBeCloseTo(0.5, 5);
+            const workspace = await save(page, database);
+            expect(
+                Object.values(workspace.catalogWidgets).find(
+                    (widget: any) => widget.type === 'catalog-plot',
+                ),
+            ).toMatchObject({ isFittingEnabled: true });
+            await openWorkspace(page);
+            await expect
+                .poll(async () => (await catalogState(page))[0].selected)
+                .toEqual([0, 1]);
+            await expect.poll(slope).toBeCloseTo(0.5, 5);
+            await evidence(page, info, 'linear-fit');
+        });
+
+        test('Keeps saved None overlay axes and does not redraw an overlay a filter took off', async ({
+            page,
+        }, info) => {
+            await importCatalog(page);
+            await plotOverlay(page);
+            await catalog(page)
+                .getByTestId('filterable-table-filter-input-3')
+                .first()
+                .fill('>=30');
+            await catalog(page).getByTestId('catalog-filter-button').click();
+            await expect
+                .poll(() =>
+                    canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]),
+                )
+                .toBe(0);
+            await choose(
+                page,
+                catalog(page).getByTestId(
+                    'catalog-rendering-column-x-dropdown',
+                ),
+                'DEJ2000',
+            );
+            const plotButton = catalog(page).getByTestId('catalog-plot-button');
+            await expect(plotButton).toHaveText('Plot');
+            await expect(plotButton).not.toHaveClass(/bp6-intent-danger/);
+            const workspace = await save(page, database);
+            expect(
+                workspace.catalogs[0].displayConfig.imageOverlay,
+            ).toBeUndefined();
+            await openWorkspace(page);
+            await expect(
+                catalog(page).getByTestId('catalog-table-filtering-info'),
+            ).toContainText('3 filtered entries');
+            await expect
+                .poll(() =>
+                    canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]),
+                )
+                .toBe(0);
+
+            const none = await save(page, database, 'none-axes');
+            Object.assign(none.catalogs[0].displayConfig, {
+                xAxis: 'None',
+                yAxis: 'None',
+            });
+            await openWorkspace(page, 'none-axes');
+            expect((await catalogState(page))[0].display).toMatchObject({
+                xAxis: 'None',
+                yAxis: 'None',
+            });
+            await evidence(page, info, 'overlay-axes');
+        });
+
+        test('Maps the overlay size to a column the table hides and asks for it on restore', async ({
+            page,
+        }, info) => {
+            await importCatalog(page);
+            await catalog(page).getByTestId('catalog-size-button').click();
+            await choose(
+                page,
+                page.getByTestId('catalog-settings-major-size-column-dropdown'),
+                'Size',
+            );
+            await closeCatalogSettings(page);
+            await page
+                .getByTestId('catalog-header-table-switch-4')
+                .locator('xpath=..')
+                .click();
+            await expect
+                .poll(
+                    async () =>
+                        (await catalogState(page))[0].table.displayedColumns,
+                )
+                .not.toContain('Size');
+            await plotOverlay(page);
+            const sizeMap = () =>
+                page.evaluate(() => {
+                    const store = (window as any).app.catalogStore;
+                    return Array.from(
+                        store.getCatalogDisplayStore(
+                            store.activeCatalogFiles[0],
+                        ).sizeMapData,
+                    );
+                });
+            await expect.poll(sizeMap).toEqual([4, 6, 8, 10, 12]);
+            await expect(
+                catalog(page).getByTestId('filterable-table-0-0'),
+            ).toHaveText('Alpha');
+            const workspace = await save(page, database);
+            expect(
+                workspace.catalogs[0].tableConfig.displayedColumns,
+            ).not.toContain('Size');
+            await openWorkspace(page);
+            await expect.poll(sizeMap).toEqual([4, 6, 8, 10, 12]);
+            expect(
+                (await catalogState(page))[0].table.displayedColumns,
+            ).not.toContain('Size');
+            await evidence(page, info, 'hidden-mapped-column');
+        });
+
+        test('Loads an online query onto the image that was in front when it was sent', async ({
+            page,
+        }, info) => {
+            let release!: () => void;
+            let queried = false;
+            const pending = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            await page.route('**/sim-tap/sync?**', async (route) => {
+                queried = true;
+                await pending;
+                await route.fulfill({
+                    json: simbadResponse(),
+                    headers: { 'access-control-allow-origin': '*' },
+                });
+            });
+            await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+            await activate(page, 'catalog-image.fits');
+            await new PlaywrightDevPage(page).selectMenuItem(
+                'View',
+                'Online Data Query',
+            );
+            await page
+                .getByRole('dialog', { name: 'Online Data Query' })
+                .getByRole('button', { name: 'Query', exact: true })
+                .click();
+            await expect.poll(() => queried).toBe(true);
+            // The query dialog blocks the UI, so bring the other image to the front through the app API.
+            await page.evaluate(() => {
+                const app = (window as any).app;
+                app.updateActiveImageByFrame(app.frames[1]);
+            });
+            release();
+            await expect
+                .poll(() =>
+                    page.evaluate(() => {
+                        const app = (window as any).app;
+                        return [...app.catalogStore.catalogImageIds.values()];
+                    }),
+                )
+                .toEqual([
+                    await page.evaluate(
+                        () => (window as any).app.frames[0].frameInfo.fileId,
+                    ),
+                ]);
+            // Nothing on the image in front moved to the catalog.
+            expect((await widgetState(page)).tables).not.toContain(
+                await page.evaluate(
+                    () =>
+                        [
+                            ...(
+                                window as any
+                            ).app.catalogStore.catalogImageIds.keys(),
+                        ][0],
+                ),
+            );
+            await evidence(page, info, 'query-image');
+        });
+
+        for (const source of ['file', 'simbad', 'vizier'] as const) {
+            test(`Drops a ${source} catalog whose image closes while it loads`, async ({
+                page,
+            }, info) => {
+                let release = () => {};
+                const pending = new Promise<void>((resolve) => {
+                    release = resolve;
+                });
+                let queried = false;
+                let answered = false;
+                const body = readFileSync(
+                    path.join(catalogFolder, 'catalog-sky.vot'),
+                    'utf8',
+                );
+                const headers = { 'access-control-allow-origin': '*' };
+                await page.route('**/viz-bin/votable?**', async (route) => {
+                    // The table list answers at once; the catalog itself is held.
+                    if (!route.request().url().includes('-source=')) {
+                        await route.fulfill({
+                            contentType: 'text/xml',
+                            body,
+                            headers,
+                        });
+                        return;
+                    }
+                    queried = true;
+                    await pending;
+                    await route.fulfill({
+                        contentType: 'text/xml',
+                        body,
+                        headers,
+                    });
+                    answered = true;
+                });
+                await page.route('**/sim-tap/sync?**', async (route) => {
+                    queried = true;
+                    await pending;
+                    await route.fulfill({ json: simbadResponse(), headers });
+                    answered = true;
+                });
+                await load(
+                    page,
+                    'catalog-image-shifted.fits',
+                    true,
+                    catalogFolder,
+                );
+                await activate(page, 'catalog-image.fits');
+                if (source === 'file') {
+                    gate.arm(backendEvent.catalog);
+                    await page.evaluate(
+                        (directory) =>
+                            void (window as any).app.appendCatalog(
+                                directory,
+                                'catalog-sky.vot',
+                                50,
+                            ),
+                        catalogDirectory,
+                    );
+                    await expect.poll(() => gate.pending).toBeGreaterThan(0);
+                } else {
+                    await new PlaywrightDevPage(page).selectMenuItem(
+                        'View',
+                        'Online Data Query',
+                    );
+                    const dialog = page.getByRole('dialog', {
+                        name: 'Online Data Query',
+                    });
+                    if (source === 'vizier') {
+                        await choose(
+                            page,
+                            dialog.getByTestId(
+                                'catalog-query-database-select-button',
+                            ),
+                            'VizieR',
+                        );
+                        await dialog
+                            .getByRole('button', { name: 'Query', exact: true })
+                            .click();
+                        await dialog
+                            .getByPlaceholder('Please select catalog tables')
+                            .click();
+                        await page
+                            .getByRole('menuitem')
+                            .filter({ hasText: 'e2e' })
+                            .first()
+                            .click();
+                        await dialog
+                            .getByTestId('catalog-query-load-selected-button')
+                            .click();
+                    } else
+                        await dialog
+                            .getByRole('button', { name: 'Query', exact: true })
+                            .click();
+                    await expect.poll(() => queried).toBe(true);
+                }
+                await page.evaluate(() => {
+                    const app = (window as any).app;
+                    void app.closeFile(app.frames[0], false);
+                });
+                await expect
+                    .poll(async () => (await getFrames(page)).length)
+                    .toBe(1);
+                release();
+                gate.release();
+                if (source === 'file')
+                    await expect
+                        .poll(() =>
+                            page.evaluate(
+                                () =>
+                                    (window as any).app.catalogStore
+                                        .isOpeningCatalog,
+                            ),
+                        )
+                        .toBe(false);
+                else {
+                    await expect.poll(() => answered).toBe(true);
+                    await expect(
+                        page.getByTestId('catalog-query-cancel-button'),
+                    ).toHaveAttribute('aria-disabled', 'true');
+                    await page
+                        .getByRole('dialog', { name: 'Online Data Query' })
+                        .getByRole('button', { name: 'Close' })
+                        .first()
+                        .click();
+                }
+                expect(await catalogState(page)).toEqual([]);
+                await save(page, database, 'after-close');
+                expect(
+                    database.entries.get('after-close').catalogs ?? [],
+                ).toEqual([]);
+                await evidence(page, info, `${source}-closed-image`);
+            });
+        }
+
+        test('Moves every table off a closed catalog and a table to the catalog of selected plot points', async ({
+            page,
+        }, info) => {
+            await importCatalog(page);
+            await plot(page, 'scatter');
+            await importCatalog(page, 'catalog-pixel.vot');
+            const sky = (await catalogFileId(page, 'catalog-sky.vot'))!;
+            const pixel = (await catalogFileId(page, 'catalog-pixel.vot'))!;
+            await page.evaluate((sky) => {
+                const app = (window as any).app;
+                app.widgetsStore.createFloatingCatalogWidget(sky);
+                const bindings = app.catalogStore.widgetBindings;
+                for (const id of app.widgetsStore.catalogWidgets.keys())
+                    bindings.show(id, sky);
+            }, sky);
+            expect((await widgetState(page)).tables).toEqual([sky, sky]);
+            // Selecting plot points moves a table to the plotted catalog when none shows it.
+            await page.evaluate((pixel) => {
+                const app = (window as any).app;
+                const bindings = app.catalogStore.widgetBindings;
+                for (const id of app.widgetsStore.catalogWidgets.keys())
+                    bindings.show(id, pixel);
+            }, pixel);
+            await selectPlotPoint(page);
+            expect((await widgetState(page)).tables).toEqual([sky, pixel]);
+
+            await page.evaluate((sky) => {
+                const app = (window as any).app;
+                const bindings = app.catalogStore.widgetBindings;
+                for (const id of app.widgetsStore.catalogWidgets.keys())
+                    bindings.show(id, sky);
+            }, sky);
+            // The new table widget floats over the first; close the catalog from the one in front.
+            await page
+                .locator('.catalog-overlay')
+                .filter({ has: page.getByTestId('catalog-file-dropdown') })
+                .last()
+                .getByTestId('catalog-close-button')
+                .click();
+            await expect
+                .poll(async () => (await widgetState(page)).tables)
+                .toEqual([pixel, pixel]);
+
+            await evidence(page, info, 'catalog-close-tables');
+        });
+
+        test('Keeps a plot off catalogs on other images when its catalog closes', async ({
+            page,
+        }, info) => {
+            await importCatalog(page);
+            await plot(page, 'scatter');
+            await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+            await importCatalog(page, 'catalog-pixel.vot');
+            await activate(page, 'catalog-image.fits');
+            await expect(
+                catalog(page).getByTestId('filterable-table-0-0'),
+            ).toHaveText('Alpha');
+            await catalog(page).getByTestId('catalog-close-button').click();
+            await expect.poll(() => catalogState(page)).toHaveLength(1);
+            await expect
+                .poll(async () =>
+                    (await widgetState(page)).plots.map((plot) => plot.catalog),
+                )
+                .toEqual([undefined]);
+            await evidence(page, info, 'catalog-close-fallback');
+        });
+
+        test('Saves a layout that names no catalog and ignores plot columns in an older layout', async ({
+            page,
+        }, info) => {
+            await importCatalog(page);
+            await plot(page, 'scatter');
+            const workspace = await save(page, database);
+            const layoutText = JSON.stringify(workspace.layout);
+            expect(layoutText).not.toContain('catalog-sky.vot');
+            expect(layoutText).not.toContain('settingsTabIdByWorkspaceCatalog');
+            const plotSettings: any[] = [];
+            JSON.stringify(workspace.layout, (key, value) => {
+                if (value?.type === 'component' && value.id === 'catalog-plot')
+                    plotSettings.push(value);
+                return value;
+            });
+            expect(plotSettings.length).toBeGreaterThan(0);
+            for (const entry of plotSettings) {
+                const settings = entry.widgetSettings;
+                expect(typeof settings?.widgetId).toBe('string');
+                expect(
+                    Object.keys(settings).filter(
+                        (key) =>
+                            ![
+                                'widgetId',
+                                'plotType',
+                                'dragMode',
+                                'scatterBorder',
+                                'histogramBorder',
+                            ].includes(key),
+                    ),
+                ).toEqual([]);
+                Object.assign(settings, {
+                    xColumnName: 'Size',
+                    yColumnName: 'Flux',
+                });
+            }
+            await openWorkspace(page);
+            const restored = (await widgetState(page)).plots[0];
+            expect([restored.x, restored.y]).toEqual(['Flux', 'Size']);
+            await evidence(page, info, 'layout-catalog');
+        });
+
+        test('Saves only applied filters and shows them in the restored table', async ({
+            page,
+        }, info) => {
+            await importCatalog(page);
+            const filter = catalog(page)
+                .getByTestId('filterable-table-filter-input-3')
+                .first();
+            await filter.fill('>=30');
+            await catalog(page).getByTestId('catalog-filter-button').click();
+            await expect(
+                catalog(page).getByTestId('catalog-table-filtering-info'),
+            ).toContainText('3 filtered entries');
+            await filter.fill('>=40');
+            const workspace = await save(page, database);
+            expect(
+                workspace.catalogs[0].tableConfig.columnSettings.Flux.filter,
+            ).toBe('>=30');
+            await openWorkspace(page);
+            await expect(filter).toHaveValue('>=30');
+            await expect(
+                catalog(page).getByTestId('catalog-table-filtering-info'),
+            ).toContainText('3 filtered entries');
+            await evidence(page, info, 'applied-filter');
+        });
     });
 });
