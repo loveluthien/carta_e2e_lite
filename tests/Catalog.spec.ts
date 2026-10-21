@@ -243,21 +243,28 @@ async function plotInstance<T, A>(
         ) as Promise<T>;
 }
 
-// The plotted catalog's column values, sliced to the visible rows as the plot component does.
-async function plottedColumn(page: Page, column: string) {
-    return page.evaluate((column) => {
-        const catalogStore = (window as any).app.catalogStore;
-        const ids = catalogStore.activeCatalogFiles;
-        const profile = catalogStore.catalogProfileStores.get(
-            ids[ids.length - 1],
-        );
-        const rows = profile.rows?.visibleRowCount ?? profile.numVisibleRows;
-        return Array.from(profile.get1DPlotData(column).wcsData ?? []).slice(
-            0,
-            rows,
-        );
-    }, column);
-}
+// The points the catalog plot hands its WebGL scatter layer to draw.
+const scatterPoints = (page: Page) =>
+    plotInstance(
+        page,
+        'scatter',
+        'scatterData',
+        ({ scatterData }) =>
+            Array.from(scatterData.xData as ArrayLike<number>).map((x, i) => [
+                x,
+                scatterData.yData[i],
+            ]),
+        undefined,
+    ).catch(() => null);
+// Whether the scatter chart has laid out its chart area and axis ranges, so a value has a pixel.
+const scatterReady = (page: Page) =>
+    plotInstance(
+        page,
+        'scatter',
+        'chartArea',
+        ({ props }) => props.xMin !== undefined && props.yMin !== undefined,
+        undefined,
+    ).catch(() => false);
 
 async function selectedSourceIndices(page: Page) {
     return page.evaluate(() => {
@@ -315,6 +322,8 @@ async function clickPlotPoint(
     x: number,
     y: number,
 ) {
+    if (type === 'scatter')
+        await expect.poll(() => scatterReady(page)).toBe(true);
     const position =
         type === 'histogram'
             ? await plotInstance(
@@ -539,7 +548,6 @@ test.describe('Catalog Widget', () => {
             'Flux',
         );
         await plotChart(page, catalog, 'histogram');
-        expect(await plottedColumn(page, 'Flux')).toEqual([10, 20, 30, 40, 50]);
         // Read the bars the Chart.js histogram draws.
         await expect
             .poll(() =>
@@ -581,13 +589,15 @@ test.describe('Catalog Widget', () => {
             'Size',
         );
         await plotChart(page, catalog, 'scatter');
-        expect({
-            x: await plottedColumn(page, 'Flux'),
-            y: await plottedColumn(page, 'Size'),
-        }).toEqual({
-            x: [10, 20, 30, 40, 50],
-            y: [4, 6, 8, 10, 12],
-        });
+        await expect
+            .poll(() => scatterPoints(page))
+            .toEqual([
+                [10, 4],
+                [20, 6],
+                [30, 8],
+                [40, 10],
+                [50, 12],
+            ]);
         await clickPlotPoint(page, 'scatter', 30, 8);
         await expectSelectedSources(page, catalog, [2]);
         await checkViewerAndProfiler(page, testInfo, 'scatter-selection');
