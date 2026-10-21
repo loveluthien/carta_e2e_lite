@@ -30,7 +30,40 @@ import {
 } from './helpers/workspace';
 
 const graph = (page: Page, type: string) =>
-    page.getByTestId(`catalog-${type}-plot`).locator('.js-plotly-plot');
+    page.getByTestId(`catalog-${type}-plot`);
+// Chart.js draws catalog points into a WebGL overlay, so read the plotted values from the stores
+// the plot component reads: the shown plot settings, sliced to the visible rows.
+async function plotValues(page: Page) {
+    return page.evaluate(() => {
+        const app = (window as any).app;
+        const bindings = app.catalogStore.widgetBindings;
+        const shown = bindings
+            .componentIds()
+            .map((id: string) => bindings.displayedForComponent(id))
+            .find((state: any) => state?.widgetId !== undefined);
+        const widget = app.widgetsStore.catalogPlotWidgets.get(shown.widgetId);
+        const profile = app.catalogStore.catalogProfileStores.get(
+            shown.catalogFileId,
+        );
+        const rows = profile.numVisibleRows;
+        if (!widget.yColumnName)
+            return {
+                x: Array.from(
+                    profile.get1DPlotData(widget.xColumnName).wcsData ?? [],
+                ).slice(0, rows),
+                y: [],
+            };
+        const coords = profile.get2DPlotData(
+            widget.xColumnName,
+            widget.yColumnName,
+            profile.catalogData,
+        );
+        return {
+            x: Array.from(coords.wcsX ?? []).slice(0, rows),
+            y: Array.from(coords.wcsY ?? []).slice(0, rows),
+        };
+    });
+}
 async function plot(page: Page, type: 'histogram' | 'scatter') {
     await choose(
         page,
@@ -49,19 +82,35 @@ async function plot(page: Page, type: 'histogram' | 'scatter') {
             'Size',
         );
     await catalog(page).getByTestId('catalog-plot-button').click();
-    await expect(
-        graph(page, type).locator('svg.main-svg').first(),
-    ).toBeVisible();
+    await expect(graph(page, type).locator('canvas').first()).toBeVisible();
 }
 async function selectPlotPoint(page: Page) {
     const target = graph(page, 'scatter');
-    const position = await target.evaluate((element: any) => ({
-        x:
-            element._fullLayout.xaxis.d2p(30) +
-            element._fullLayout.xaxis._offset,
-        y: element._fullLayout.yaxis.d2p(8) + element._fullLayout.yaxis._offset,
-    }));
-    await target.click({ position });
+    // Map the data point (30, 8) through the scatter plot's Chart.js chart area, as its click handler does.
+    const position = await target
+        .locator('canvas')
+        .first()
+        .evaluate((canvas: any) => {
+            let fiber =
+                canvas[
+                    Object.keys(canvas).find((key) =>
+                        key.startsWith('__reactFiber$'),
+                    )!
+                ];
+            while (fiber && !fiber.stateNode?.chartArea) fiber = fiber.return;
+            const { chartArea, props } = fiber.stateNode;
+            return {
+                x:
+                    chartArea.left +
+                    ((30 - props.xMin) / (props.xMax - props.xMin)) *
+                        (chartArea.right - chartArea.left),
+                y:
+                    chartArea.bottom -
+                    ((8 - props.yMin) / (props.yMax - props.yMin)) *
+                        (chartArea.bottom - chartArea.top),
+            };
+        });
+    await target.locator('.annotation-stage').click({ position });
     await expect
         .poll(async () => (await catalogState(page))[0]?.selected)
         .toEqual([2]);
@@ -276,21 +325,13 @@ test.describe('Workspace', () => {
             ];
             await openWorkspace(page);
             await expect(
-                graph(page, type).locator('svg.main-svg').first(),
+                graph(page, type).locator('canvas').first(),
             ).toBeVisible();
             await expect
-                .poll(() =>
-                    graph(page, type).evaluate((element: any) =>
-                        Array.from(element.data[0].x),
-                    ),
-                )
+                .poll(() => plotValues(page).then((values) => values.x))
                 .toEqual([10, 20, 30, 40, 50]);
             if (type === 'scatter')
-                expect(
-                    await graph(page, type).evaluate((element: any) =>
-                        Array.from(element.data[0].y),
-                    ),
-                ).toEqual([4, 6, 8, 10, 12]);
+                expect((await plotValues(page)).y).toEqual([4, 6, 8, 10, 12]);
             expect(
                 (await catalogState(page))[0].table.displayedColumns,
             ).toEqual(['Name', 'RAJ2000', 'DEJ2000']);
@@ -1009,11 +1050,7 @@ test.describe('Workspace', () => {
         await plot(page, 'histogram');
         await page.getByTestId('catalog-plot-widget-plot-button').click();
         await expect
-            .poll(() =>
-                graph(page, 'histogram').evaluate(
-                    (element: any) => element.data[0].x.length,
-                ),
-            )
+            .poll(() => plotValues(page).then((values) => values.x.length))
             .toBe(125);
         const workspace = await save(page, database);
         expect(workspace.catalogs[0].tableConfig.loadedRows).toBe(125);
@@ -1024,11 +1061,7 @@ test.describe('Workspace', () => {
         ];
         await openWorkspace(page);
         await expect
-            .poll(() =>
-                graph(page, 'histogram').evaluate((element: any) =>
-                    Array.from(element.data[0].x),
-                ),
-            )
+            .poll(() => plotValues(page).then((values) => values.x))
             .toEqual(Array.from({ length: 125 }, (_, index) => index + 1));
         expect((await catalogState(page))[0].table.loadedRows).toBe(125);
         expect(
@@ -1063,11 +1096,7 @@ test.describe('Workspace', () => {
             .poll(() => canvasRgbCount(page, '#catalog-canvas', [255, 0, 0]))
             .toBeGreaterThan(0);
         await expect
-            .poll(() =>
-                graph(page, 'scatter').evaluate((element: any) =>
-                    Array.from(element.data[0].x),
-                ),
-            )
+            .poll(() => plotValues(page).then((values) => values.x))
             .toEqual([10, 20, 30, 40, 50]);
         await evidence(page, info, 'authored-overlay');
         await expect(page.locator('#catalog-canvas').first()).toHaveScreenshot(
