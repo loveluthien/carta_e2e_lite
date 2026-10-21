@@ -299,3 +299,122 @@ export class BackendGate {
         });
     }
 }
+
+// Layer 09: the image view grid lives in the session; settings and toolbar edits also write the preference.
+// Answer preference writes in the browser so no grid default reaches the shared backend.
+export class PreferenceLog {
+    readonly writes: Record<string, unknown>[] = [];
+    async install(page: Page) {
+        await page.route('**/database/preferences', async (route) => {
+            const method = route.request().method();
+            if (method === 'GET') return route.fallback();
+            if (method === 'PUT')
+                this.writes.push(route.request().postDataJSON());
+            await route.fulfill({ json: { success: true } });
+        });
+    }
+    gridWrites() {
+        const keys = [
+            'imageMultiPanelEnabled',
+            'imagePanelMode',
+            'imagePanelColumns',
+            'imagePanelRows',
+        ];
+        return this.writes.filter((write) =>
+            Object.keys(write).some((key) => keys.includes(key)),
+        );
+    }
+    clear() {
+        this.writes.length = 0;
+    }
+}
+export type Grid = {
+    multiPanelEnabled: boolean;
+    panelMode: string;
+    panelColumns: number;
+    panelRows: number;
+};
+export const grid = (
+    multiPanelEnabled: boolean,
+    panelMode: string,
+    panelColumns: number,
+    panelRows: number,
+): Grid => ({ multiPanelEnabled, panelMode, panelColumns, panelRows });
+export function gridState(page: Page) {
+    return page.evaluate(() => {
+        const app = (window as any).app;
+        const config = app.imageViewConfigStore;
+        const preference = app.preferenceStore;
+        return {
+            session: config.toConfig(),
+            shown: {
+                mode: config.imagePanelMode,
+                columns: config.numImageColumns,
+                rows: config.numImageRows,
+            },
+            preference: {
+                multiPanelEnabled: preference.isImageMultiPanelEnabled,
+                panelMode: preference.imagePanelMode,
+                panelColumns: preference.imagePanelColumns,
+                panelRows: preference.imagePanelRows,
+            },
+        };
+    });
+}
+// The image view components of a saved layout, docked or floating.
+export function imageViews(layout: any): any[] {
+    const found: any[] = [];
+    JSON.stringify(layout, (_key, value) => {
+        if (value?.type === 'component' && value.id === 'image-view')
+            found.push(value);
+        return value;
+    });
+    return found;
+}
+// The shown image panels as `column-row` ids, with their size relative to the viewer.
+export function panels(page: Page) {
+    return page.evaluate(() => {
+        const viewer = document
+            .querySelector('[data-testid="viewer-div"]')!
+            .getBoundingClientRect();
+        return [...document.querySelectorAll('.image-panel-div')]
+            .filter((panel) => panel.id.startsWith('image-panel-'))
+            .map((panel) => {
+                const box = panel.getBoundingClientRect();
+                return {
+                    id: panel.id.replace('image-panel-', ''),
+                    width: Math.round((box.width / viewer.width) * 100) / 100,
+                    height:
+                        Math.round((box.height / viewer.height) * 100) / 100,
+                    top: Math.round(box.top - viewer.top),
+                };
+            });
+    });
+}
+export async function openGridSettings(page: Page) {
+    await page.getByTestId('image-view-header-settings-button').click();
+    await page
+        .locator('.image-view-settings')
+        .getByRole('tab', { name: 'Global', exact: true })
+        .click();
+    const id = (name: string) =>
+        page.getByTestId(`image-view-settings-multi-panel-${name}`);
+    return {
+        toggle: id('toggle'),
+        mode: id('mode-dropdown'),
+        columns: id('columns-input'),
+        rows: id('rows-input'),
+        moreColumns: id('columns-input-increment-button'),
+        fewerColumns: id('columns-input-decrement-button'),
+        moreRows: id('rows-input-increment-button'),
+        fewerRows: id('rows-input-decrement-button'),
+    };
+}
+export async function closeGridSettings(page: Page) {
+    await new PlaywrightDevPage(page).closeWidget(
+        'image-view-floating-settings',
+    );
+    await expect(page.locator('.image-view-settings')).toBeHidden();
+}
+export const multiPanelSwitch = (page: Page) =>
+    page.getByTestId('image-view-header-multipanel-view-switch');

@@ -1,8 +1,8 @@
 # Workspace test plan
 
-**Source:** [`tests/Workspace.spec.ts`](../tests/Workspace.spec.ts) · **Cases:** 54 · **Project:** `test-group2`
+**Source:** [`tests/Workspace.spec.ts`](../tests/Workspace.spec.ts) · **Cases:** 57 · **Project:** `test-group2`
 
-Regression coverage for `carta-frontend-2` branch `zhenkai/3015_workspace_08`, inspected at `5f852ac9c2`; cases 1–46 were written against `zhenkai/2950_workspace_04` at `6a63133f82`, compared with the dev merge-base `582d07963bd625c94ca436d0f0f5b3159811a3ce`. This plan describes assertions, not a passing-test claim.
+Regression coverage for `carta-frontend-2` branch `zhenkai/3035_workspace_09`, inspected at `7830f70767`; cases 1–46 were written against `zhenkai/2950_workspace_04` at `6a63133f82`, compared with the dev merge-base `582d07963bd625c94ca436d0f0f5b3159811a3ce`. This plan describes assertions, not a passing-test claim.
 
 ## Setup and checks
 
@@ -11,6 +11,7 @@ Regression coverage for `carta-frontend-2` branch `zhenkai/3015_workspace_08`, i
 - Generate fixtures with `node test_data/create.mjs`, `node test_data/catalogs/generate-e2e.mjs`, and `node test_data/workspaces/generate.mjs`. The new catalog has 125 deterministic rows, crossing the 50-row preview and subsequent stream chunks. The oversized-selection test generates exactly 100,001 rows in its HTTP response, only for the selection limit boundary.
 - Run each case in a fresh browser context with deterministic startup preferences and the Default layout. Workspace CRUD HTTP calls use an in-memory, per-page database; this exercises frontend persistence payloads without changing existing saved workspaces. FITS and local catalog reads still use the backend.
 - SIMBAD JSON and VizieR VOTable HTTP responses are deterministic. Tests assert successful repeat queries, changed data and request failures without external services.
+- Cases 55–57 open the three catalog images side by side and answer preference writes in the browser through `PreferenceLog`, so grid defaults never reach the shared backend; the log also shows that a restore writes no preference.
 - Case 1 also checks that the spatial profilers' line color and width, set by the test setup, travel in the layout and return.
 - `BackendGate` passes through the real WebSocket connection and can hold image-open, catalog-open and catalog-row acknowledgments. It never substitutes frames or frontend stores. The race tests release old responses after a newer workspace is active.
 - A restore locks the UI and has no Cancel. Cases act through visible controls only before or after a restore, and use the app API for anything that must happen while one runs.
@@ -70,6 +71,9 @@ npx playwright test tests/Workspace.spec.ts --project=test-group2 --workers=1
 |    53 | Stokes analysis widget                           | Fractional polarization, viridis inverted, no reference axes, smoothing, the settings tab, the binding to a point region and all 16 plot ranges. Every value and the colormap colours return after the plots' first resize.                                                                                                                                                                                                  |
 |    54 | Plot widget fallbacks                            | Remove the image stats showed, the region histogram showed and one of the spectral profiler's regions, and give the cube an unsupported spectral coordinate. Each widget falls back to the active image or region, drops its zoom and bounds, and the report names each one (three widget reports).                                                                                                                          |
 |   54a | Animator Step choice                             | On a cube in the Cube View layout, switch the animator to Step and set it to 3, save, then switch it to Frame rate. Reopened, the animator shows Step with 3.                                                                                                                                                                                                                                                                |
+|    55 | Image view grid round trip                       | Through the settings panel, set a fixed 3×1 grid; this writes each preference once. The save's image view carries the grid. Move the default to dynamic 3×2 and switch to single panel, then reopen: three panels in one row return with the toolbar on multi-panel, while the preference stays dynamic 3×2 with no preference write. A reload with the stored preferences opens with the default, not the restored grid.    |
+|    56 | Grid fallback per setting                        | Workspaces whose image view grid has only a fixed mode, invalid values (0, `none`, 2, `"2"`), or no grid at all, restored in that order. Each setting a workspace lacks or holds invalidly takes the preference, never the previous session, with no warning and no preference write; a re-save after the invalid one writes the normalized grid.                                                                            |
+|    57 | Editing a restored grid                          | The grid is saved even in single panel mode. Restore a fixed 4×1 grid: the settings panel shows the restored values, not the preference. Decreasing columns writes only the column preference; the toolbar switch writes only multi-panel. Applying a preset layout returns the session to the user default without writing.                                                                                                 |
 
 ## Boundaries
 
@@ -90,3 +94,5 @@ These behaviors have no case here:
 - A file catalog finishing on an image not in front (only a SIMBAD query is covered).
 - Fallback step 1, a plot preferring a catalog on the same image that it already has settings for.
 - A contour dialog using the cube histogram asks for it once a restore has finished (06).
+- The grid taken from the first of several image views that saved one (09); the UI cannot open a second image view, so this is unit-tested.
+- The settings panel ignoring 0 or a fraction for columns and rows (09).

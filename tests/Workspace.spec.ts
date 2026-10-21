@@ -20,10 +20,18 @@ import {
     catalogState,
     choose,
     closeCatalogSettings,
+    closeGridSettings,
     evidence,
+    grid,
+    gridState,
+    imageViews,
     importCatalog,
+    multiPanelSwitch,
+    openGridSettings,
     openWorkspace,
+    panels,
     plotOverlay,
+    PreferenceLog,
     save,
     start,
     workspaceDialog,
@@ -3067,6 +3075,307 @@ blend.addSelectedFrame(app.frames[1]);
                 ),
             ).toBeTruthy();
             await evidence(page, info, 'plot-widget-fallback');
+        });
+    });
+
+    // Layer 09: the image view grid is saved in the layout and restored to the session only.
+    test.describe('Image view grid', () => {
+        let prefs: PreferenceLog;
+        test.beforeEach(async ({ page }) => {
+            prefs = new PreferenceLog();
+            await prefs.install(page);
+            await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+            await load(
+                page,
+                'catalog-angular-size-image.fits',
+                true,
+                catalogFolder,
+            );
+            await activate(page, 'catalog-image.fits');
+        });
+        // Panel ids in order, with each width as a share of the viewer and the number of panel rows.
+        const layoutOf = async (page: Page) => {
+            const shown = await panels(page);
+            return {
+                ids: shown.map((panel) => panel.id),
+                widths: shown.map((panel) => Math.round(1 / panel.width)),
+                rows: new Set(shown.map((panel) => panel.top)).size,
+            };
+        };
+        const row = (count: number, columns: number) => ({
+            ids: ['0-0', '1-0', '2-0'].slice(0, count),
+            widths: Array(count).fill(columns),
+            rows: 1,
+        });
+
+        test('Restores the multi-panel grid a workspace saved without changing the user default', async ({
+            page,
+        }, info) => {
+            expect((await gridState(page)).preference).toEqual(
+                grid(false, 'dynamic', 2, 2),
+            );
+            await expect.poll(() => layoutOf(page)).toEqual(row(1, 1));
+
+            const settings = await openGridSettings(page);
+            await settings.toggle.check({ force: true });
+            await settings.mode.selectOption('fixed');
+            await settings.moreColumns.click();
+            await settings.fewerRows.click();
+            await expect(settings.columns).toHaveValue('3');
+            await expect(settings.rows).toHaveValue('1');
+            const fixed = grid(true, 'fixed', 3, 1);
+            await expect
+                .poll(async () => {
+                    const { session, preference } = await gridState(page);
+                    return { session, preference };
+                })
+                .toEqual({ session: fixed, preference: fixed });
+            await expect
+                .poll(() => prefs.gridWrites())
+                .toEqual([
+                    { imageMultiPanelEnabled: true },
+                    { imagePanelMode: 'fixed' },
+                    { imagePanelColumns: 3 },
+                    { imagePanelRows: 1 },
+                ]);
+            await expect.poll(() => layoutOf(page)).toEqual(row(3, 3));
+            await closeGridSettings(page);
+
+            const workspace = await save(page, database);
+            const views = imageViews(workspace.layout);
+            expect(views).toHaveLength(1);
+            expect(views[0].widgetSettings).toEqual(fixed);
+
+            // Move the default and the session away from what the workspace saved.
+            const again = await openGridSettings(page);
+            await again.mode.selectOption('dynamic');
+            await again.moreRows.click();
+            await expect(again.rows).toHaveValue('2');
+            await closeGridSettings(page);
+            await multiPanelSwitch(page).click();
+            await expect(multiPanelSwitch(page)).toHaveAttribute(
+                'title',
+                'Switch to multi-panel',
+            );
+            const changed = grid(false, 'dynamic', 3, 2);
+            await expect
+                .poll(async () => (await gridState(page)).preference)
+                .toEqual(changed);
+            await expect.poll(() => layoutOf(page)).toEqual(row(1, 1));
+            await expect(
+                page.getByTestId('image-view-header-next-page-button'),
+            ).toBeEnabled();
+            await expect.poll(() => prefs.gridWrites().length).toBe(7);
+            prefs.clear();
+
+            await openWorkspace(page);
+            await expect
+                .poll(() => gridState(page))
+                .toEqual({
+                    session: fixed,
+                    shown: { mode: 'fixed', columns: 3, rows: 1 },
+                    preference: changed,
+                });
+            await expect.poll(() => layoutOf(page)).toEqual(row(3, 3));
+            await expect(multiPanelSwitch(page)).toHaveAttribute(
+                'title',
+                'Switch to single panel',
+            );
+            expect(prefs.gridWrites()).toEqual([]);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await evidence(page, info, 'image-grid');
+
+            // A new session opens with the user's default, not the restored grid.
+            const stored = await page.evaluate(() =>
+                Object.fromEntries(
+                    (window as any).app.preferenceStore.preferences,
+                ),
+            );
+            await page.route(
+                '**/database/preferences',
+                (route) =>
+                    route.request().method() === 'GET'
+                        ? route.fulfill({
+                              json: { success: true, preferences: stored },
+                          })
+                        : route.fallback(),
+                { times: 1 },
+            );
+            await page.reload();
+            await page.waitForFunction(
+                () => (window as any).app?.preferenceStore?.isPreferenceReady,
+            );
+            expect(
+                await page.evaluate(() =>
+                    (window as any).app.imageViewConfigStore.toConfig(),
+                ),
+            ).toEqual(changed);
+            expect(prefs.gridWrites()).toEqual([]);
+        });
+
+        test('Falls back to the user default for each grid setting a workspace saved missing or invalid', async ({
+            page,
+        }, info) => {
+            const settings = await openGridSettings(page);
+            await settings.toggle.check({ force: true });
+            await settings.moreColumns.click();
+            await settings.fewerRows.click();
+            await expect(settings.rows).toHaveValue('1');
+            const preference = grid(true, 'dynamic', 3, 1);
+            await expect
+                .poll(async () => (await gridState(page)).session)
+                .toEqual(preference);
+            await closeGridSettings(page);
+
+            await save(page, database, 'base');
+            const variant = (name: string, widgetSettings?: object) => {
+                const view = imageViews(database.copy('base', name).layout)[0];
+                if (widgetSettings) view.widgetSettings = widgetSettings;
+                else delete view.widgetSettings;
+                // copy() returned the stored entry, so the edit above changed it.
+            };
+            variant('missing', { panelMode: 'fixed' });
+            variant('invalid', {
+                multiPanelEnabled: 0,
+                panelMode: 'none',
+                panelColumns: 2,
+                panelRows: '2',
+            });
+            variant('older');
+            await expect.poll(() => prefs.gridWrites().length).toBe(3);
+            prefs.clear();
+
+            // Each restore follows one that set the field differently, so keeping the session would show.
+            const cases = [
+                ['missing', grid(true, 'fixed', 3, 1), row(3, 3)],
+                ['invalid', grid(true, 'dynamic', 2, 1), row(2, 2)],
+                ['older', preference, row(3, 3)],
+            ] as const;
+            for (const [name, session, shown] of cases) {
+                await openWorkspace(page, name);
+                await expect
+                    .poll(
+                        async () => {
+                            const state = await gridState(page);
+                            return {
+                                session: state.session,
+                                preference: state.preference,
+                            };
+                        },
+                        { message: name },
+                    )
+                    .toEqual({ session, preference });
+                await expect
+                    .poll(() => layoutOf(page), { message: name })
+                    .toEqual(shown);
+                expect(prefs.gridWrites()).toEqual([]);
+                expect(await workspaceWarnings(page)).toEqual([]);
+                await expect(page.getByRole('alertdialog')).toHaveCount(0);
+                if (name === 'invalid') {
+                    await expect(
+                        page.getByTestId('image-view-header-next-page-button'),
+                    ).toBeEnabled();
+                    const resaved = await save(page, database, 'resaved');
+                    expect(
+                        imageViews(resaved.layout)[0].widgetSettings,
+                    ).toEqual(session);
+                }
+            }
+            await evidence(page, info, 'image-grid-fallback');
+        });
+
+        test('Edits a restored grid through the settings panel and toolbar as the user default', async ({
+            page,
+        }, info) => {
+            const workspace = await save(page, database);
+            const view = imageViews(workspace.layout)[0];
+            // Saved even in single panel mode.
+            expect(view.widgetSettings).toEqual(grid(false, 'dynamic', 2, 2));
+            view.widgetSettings = grid(true, 'fixed', 4, 1);
+
+            await openWorkspace(page);
+            await expect
+                .poll(async () => {
+                    const { session, preference } = await gridState(page);
+                    return { session, preference };
+                })
+                .toEqual({
+                    session: grid(true, 'fixed', 4, 1),
+                    preference: grid(false, 'dynamic', 2, 2),
+                });
+            // A fixed grid with more columns than images leaves the last column empty.
+            await expect.poll(() => layoutOf(page)).toEqual(row(3, 4));
+            expect(prefs.gridWrites()).toEqual([]);
+
+            const settings = await openGridSettings(page);
+            await expect(settings.toggle).toBeChecked();
+            await expect(settings.mode).toHaveValue('fixed');
+            await expect(settings.columns).toHaveValue('4');
+            await expect(settings.rows).toHaveValue('1');
+            await expect(
+                page
+                    .locator('.image-view-settings .bp6-form-group')
+                    .filter({ has: settings.columns }),
+            ).toContainText('(Fixed)');
+
+            await settings.fewerColumns.click();
+            await expect(settings.columns).toHaveValue('3');
+            await expect
+                .poll(async () => {
+                    const { session, preference } = await gridState(page);
+                    return { session, preference };
+                })
+                .toEqual({
+                    session: grid(true, 'fixed', 3, 1),
+                    preference: grid(false, 'dynamic', 3, 2),
+                });
+            await expect
+                .poll(() => prefs.gridWrites())
+                .toEqual([{ imagePanelColumns: 3 }]);
+            await expect.poll(() => layoutOf(page)).toEqual(row(3, 3));
+            await closeGridSettings(page);
+
+            await expect(multiPanelSwitch(page)).toHaveAttribute(
+                'title',
+                'Switch to single panel',
+            );
+            await multiPanelSwitch(page).click();
+            await expect(multiPanelSwitch(page)).toHaveAttribute(
+                'title',
+                'Switch to multi-panel',
+            );
+            await expect.poll(() => layoutOf(page)).toEqual(row(1, 1));
+            await expect
+                .poll(() => prefs.gridWrites().at(-1))
+                .toEqual({ imageMultiPanelEnabled: false });
+            await multiPanelSwitch(page).click();
+            await expect
+                .poll(() => prefs.gridWrites().at(-1))
+                .toEqual({ imageMultiPanelEnabled: true });
+            await expect
+                .poll(async () => {
+                    const { session, preference } = await gridState(page);
+                    return { session, preference };
+                })
+                .toEqual({
+                    session: grid(true, 'fixed', 3, 1),
+                    preference: grid(true, 'dynamic', 3, 2),
+                });
+            await expect.poll(() => layoutOf(page)).toEqual(row(3, 3));
+
+            // A preset layout saves no grid, so the session returns to the user default.
+            const writes = prefs.gridWrites().length;
+            await new PlaywrightDevPage(page).applyLayout(LayoutName.Default);
+            await expect
+                .poll(() => gridState(page))
+                .toEqual({
+                    session: grid(true, 'dynamic', 3, 2),
+                    shown: { mode: 'dynamic', columns: 3, rows: 1 },
+                    preference: grid(true, 'dynamic', 3, 2),
+                });
+            await expect.poll(() => layoutOf(page)).toEqual(row(3, 3));
+            expect(prefs.gridWrites()).toHaveLength(writes);
+            await evidence(page, info, 'image-grid-edit');
         });
     });
 });
