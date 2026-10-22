@@ -266,10 +266,19 @@ export const backendEvent = {
     histogram: 23,
     catalog: 55,
     rows: 58,
+    momentResponse: 62,
+} as const;
+// What the frontend sends the backend.
+export const frontendEvent = {
+    closeFile: 13,
+    setStatsRequirements: 10,
+    momentRequest: 61,
 } as const;
 export class BackendGate {
     private event: number | undefined;
     private held: Array<() => void> = [];
+    /** The event type of each message the frontend sent, in order. */
+    readonly sent: number[] = [];
     get pending() {
         return this.held.length;
     }
@@ -286,6 +295,11 @@ export class BackendGate {
     async install(page: Page) {
         await page.routeWebSocket(/ws:\/\/localhost:\d+\//, (socket) => {
             const server = socket.connectToServer();
+            socket.onMessage((message) => {
+                if (Buffer.isBuffer(message) && message.length >= 8)
+                    this.sent.push(message.readUInt16LE(0));
+                server.send(message);
+            });
             server.onMessage((message) => {
                 const send = () => socket.send(message);
                 if (
