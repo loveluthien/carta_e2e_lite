@@ -3,9 +3,12 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
     activate,
+    control as momentControl,
+    generate,
     getFrames,
     LayoutName,
     load,
+    open as openMoments,
     PlaywrightDevPage,
     renderedPixelRgb,
 } from '../utilities';
@@ -38,6 +41,8 @@ import {
     workspaceWarnings,
 } from './helpers/workspace';
 
+// The backend's answer to a moment request.
+const MOMENT_RESPONSE = 62;
 const graph = (page: Page, type: string) =>
     page.getByTestId(`catalog-${type}-plot`);
 // Chart.js draws catalog points into a WebGL overlay, so read the plotted values from the stores
@@ -4288,6 +4293,266 @@ blend.addSelectedFrame(app.frames[1]);
             expect(restored[2].offset.on).toBe(false);
             await activate(page, 'cube.fits');
             await evidence(page, info, 'image-settings-fallback');
+        });
+    });
+
+    test.describe('Generated images', () => {
+        const snippet = (page: Page, code: string) =>
+            new PlaywrightDevPage(page).fillSnippetInput(code);
+        // What a generated image looks like to the user, with its matching named by file.
+        async function shown(page: Page) {
+            const frames = await getFrames(page);
+            return frames.map(
+                ({ id, matching, moments, requesting, headers, ...frame }) => ({
+                    ...frame,
+                    matchedTo: frames.find((other) => other.id === matching)
+                        ?.filename,
+                }),
+            );
+        }
+        async function colormapOf(page: Page, filename: string) {
+            return page.evaluate(
+                (filename) =>
+                    (window as any).app.frames.find(
+                        (frame: any) => frame.filename === filename,
+                    ).renderConfig.colorMap,
+                filename,
+            );
+        }
+        // What is drawn at the centre of the view an image is shown in, once it is drawn. Read off the
+        // canvas rather than with the cursor: no cursor is sent for an image about to be closed.
+        async function centreRgb(page: Page, filename: string) {
+            await activate(page, filename);
+            await page.mouse.move(0, 0);
+            const centre = await page.evaluate(() => {
+                const frame = (window as any).app.activeFrame;
+                const info = (frame.spatialReference ?? frame).frameInfo
+                    .fileInfoExtended;
+                return {
+                    x: Math.floor(info.width / 2),
+                    y: Math.floor(info.height / 2),
+                };
+            });
+            await expect
+                .poll(
+                    async () =>
+                        (await renderedPixelRgb(page, centre.x, centre.y))[3],
+                )
+                .toBe(255);
+            return renderedPixelRgb(page, centre.x, centre.y);
+        }
+        // Start a new session, so whatever comes back is made again by the restore. Reloading rather
+        // than closing the images: a cursor the backend takes for a moment image as it closes can
+        // bring the backend down.
+        async function clearSession(page: Page) {
+            await page.mouse.move(0, 0);
+            await new PlaywrightDevPage(page).goto();
+            await page
+                .getByTestId('file-browser-dialog-header-close-button')
+                .click();
+            expect(await getFrames(page)).toEqual([]);
+        }
+        const loading = (page: Page) =>
+            page.evaluate(() => (window as any).app.isLoadingWorkspace);
+
+        test('Makes moment images again over the restored region, as they were shown', async ({
+            page,
+        }) => {
+            await openMoments(page);
+            await snippet(
+                page,
+                `const r=await app.frames[0].regionSet.addRegionAsync(3, [{x:8,y:8},{x:6,y:6}], 0, 'Moment ROI'); app.frames[0].regionSet.setFocusedRegion(r);`,
+            );
+            await momentControl(page, 'region-dropdown').selectOption({
+                label: 'Moment ROI',
+            });
+            const maps = await generate(page, ['-1', '0', '8']);
+            const name = (suffix: string) =>
+                maps.find((map) => map.filename.endsWith(`.moment.${suffix}`))!
+                    .filename;
+            const [mean, integrated, maximum] = [
+                name('average'),
+                name('integrated'),
+                name('maximum'),
+            ];
+            // A closed moment image is not made again.
+            await snippet(
+                page,
+                `app.closeFile(app.frames.find(f => f.filename === ${JSON.stringify(mean)}), false);`,
+            );
+            await snippet(
+                page,
+                `app.frames.find(f => f.filename === ${JSON.stringify(maximum)}).renderConfig.setColorMap("viridis");`,
+            );
+            const value = await centreRgb(page, maximum);
+            const before = await shown(page);
+            expect(before.map((frame) => frame.filename)).toEqual([
+                'cube.fits',
+                integrated,
+                maximum,
+            ]);
+
+            const workspace = await save(page, database);
+            expect(
+                workspace.files.map((file: any) => file.source.filename),
+            ).toEqual(['cube.fits']);
+            expect(workspace.generatedImages).toHaveLength(1);
+            const [{ request, images }] = workspace.generatedImages;
+            expect(request).toMatchObject({
+                type: 'moment',
+                sourceImageId: workspace.files[0].id,
+                regionId: workspace.files[0].regionsSet.regions[0].id,
+                channelRange: { min: 0, max: 4 },
+            });
+            expect(request.moments).toHaveLength(2);
+            expect(images.map((image: any) => image.name)).toEqual([
+                integrated,
+                maximum,
+            ]);
+            expect(images.some((image: any) => 'source' in image)).toBe(false);
+
+            await clearSession(page);
+            await openWorkspace(page);
+            await expect.poll(() => shown(page)).toEqual(before);
+            expect(await colormapOf(page, maximum)).toBe('viridis');
+            // Cropped to the region again, so the same values at the same pixels.
+            await expect.poll(() => centreRgb(page, maximum)).toEqual(value);
+            expect(await workspaceWarnings(page)).toEqual([]);
+        });
+
+        test('Skips making moment images again and restores the rest', async ({
+            page,
+        }) => {
+            await openMoments(page);
+            await generate(page, ['0']);
+            await save(page, database);
+            await clearSession(page);
+
+            // Hold the backend's answer, so the restore waits on it.
+            gate.arm(MOMENT_RESPONSE);
+            await new PlaywrightDevPage(page).selectMenuItem(
+                'File',
+                'Open Workspace',
+            );
+            const dialog = workspaceDialog(page);
+            await dialog
+                .locator('.filename-cell')
+                .getByText('roundtrip', { exact: true })
+                .click();
+            await dialog
+                .getByRole('button', { name: 'Open', exact: true })
+                .click();
+            const progress = page.locator('.task-progress-dialog');
+            await expect(progress).toContainText(
+                'Loading workspace: making the moment images of cube.fits',
+            );
+            await expect.poll(() => gate.pending).toBeGreaterThan(0);
+            const skip = progress.getByTestId('task-progress-cancel-button');
+            await expect(skip).toHaveText('Skip');
+            await skip.click();
+            await expect.poll(() => loading(page)).toBe(false);
+            expect(
+                (await getFrames(page)).map((frame) => frame.filename),
+            ).toEqual(['cube.fits']);
+            // The widgets that showed the moment image fall back to the active one, and say so.
+            const warnings = await workspaceWarnings(page);
+            expect(warnings[0]).toBe(
+                'Skipped making the moment images of cube.fits again',
+            );
+            expect(
+                warnings
+                    .slice(1)
+                    .every((warning: string) =>
+                        warning.includes('so it shows the active image'),
+                    ),
+            ).toBe(true);
+
+            // Whatever the backend still sends for the skipped request is not kept.
+            gate.release();
+            await expect
+                .poll(() =>
+                    page.evaluate(() => (window as any).app.isFileLoading),
+                )
+                .toBe(false);
+            expect(
+                (await getFrames(page)).map((frame) => frame.filename),
+            ).toEqual(['cube.fits']);
+        });
+
+        test('Makes a PV image again along the restored cut, and reports what it cannot make', async ({
+            page,
+        }) => {
+            await new PlaywrightDevPage(page).goto();
+            await load(page, 'cube.fits');
+            await snippet(
+                page,
+                `const frame=app.frames[0]; const cut=await frame.regionSet.addRegionAsync(1, [{x:3,y:3},{x:12,y:10}], 0, 'PV cut'); await app.requestPV({fileId: frame.frameInfo.fileId, regionId: cut.regionId, width: 3, reverse: false, keep: false}, frame, false);`,
+            );
+            await expect
+                .poll(async () => (await getFrames(page)).length)
+                .toBe(2);
+            const pv = (await getFrames(page))[1];
+            expect(pv.isPVImage).toBe(true);
+            const value = await centreRgb(page, pv.filename);
+            const before = await shown(page);
+
+            const workspace = await save(page, database);
+            const cut = workspace.files[0].regionsSet.regions.find(
+                (region: any) => region.name === 'PV cut',
+            );
+            expect(workspace.generatedImages).toEqual([
+                {
+                    request: {
+                        type: 'pv',
+                        sourceImageId: workspace.files[0].id,
+                        regionId: cut.id,
+                        width: 3,
+                        reverse: false,
+                    },
+                    images: [
+                        expect.objectContaining({
+                            id: expect.any(Number),
+                            name: pv.filename,
+                        }),
+                    ],
+                },
+            ]);
+
+            await clearSession(page);
+            await openWorkspace(page);
+            await expect.poll(() => shown(page)).toEqual(before);
+            await expect
+                .poll(() => centreRgb(page, pv.filename))
+                .toEqual(value);
+            expect(await workspaceWarnings(page)).toEqual([]);
+
+            // A cut that did not come back, and a query this version cannot read.
+            const broken = database.copy('roundtrip', 'broken');
+            broken.generatedImages[0].request.regionId = 999;
+            broken.generatedImages.push({
+                request: {
+                    type: 'hips',
+                    survey: 'CDS/P/DSS2/red',
+                    width: 100,
+                    height: 100,
+                    object: 'M17',
+                    fov: 1,
+                    coordsys: 'icrs',
+                    projection: 'NOPE',
+                    rotationAngle: 0,
+                },
+                images: [{ id: 90, name: 'DSS2.fits' }],
+            });
+            await openWorkspace(page, 'broken');
+            expect(
+                (await getFrames(page)).map((frame) => frame.filename),
+            ).toEqual(['cube.fits']);
+            expect(await workspaceWarnings(page)).toEqual(
+                expect.arrayContaining([
+                    'Could not make the HiPS image of CDS/P/DSS2/red again: the query is not one this version can read',
+                    'Could not make the PV image of cube.fits again: the region it is made over was not restored',
+                ]),
+            );
         });
     });
 });
