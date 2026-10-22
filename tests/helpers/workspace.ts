@@ -264,6 +264,7 @@ export const backendEvent = {
     image: 21,
     regionAck: 22,
     histogram: 23,
+    regionStats: 27,
     catalog: 55,
     rows: 58,
     momentResponse: 62,
@@ -274,13 +275,90 @@ export const frontendEvent = {
     setStatsRequirements: 10,
     momentRequest: 61,
 } as const;
+
+/** One message through the gate, with the fields the tests read from it. */
+export interface GateMessage {
+    direction: 'sent' | 'received';
+    event: number;
+    fileId?: number;
+    regionId?: number;
+    /** For a statistics requirement, how many statistics configs it asks for. */
+    statsConfigs?: number;
+}
+
+/**
+ * The file and region a statistics requirement or statistics message names, and for a requirement
+ * how many configs it carries. Both messages start with `sfixed32 file_id = 1; sfixed32 region_id = 2`,
+ * and a requirement lists its configs as field 3.
+ */
+function decodeStatsMessage(body: Buffer) {
+    // proto3 leaves out a field that is 0, so an ID it leaves out is 0.
+    const fields = { fileId: 0, regionId: 0, statsConfigs: 0 };
+    const varint = (at: number) => {
+        let value = 0;
+        let shift = 0;
+        let byte: number;
+        do {
+            byte = body[at++];
+            value += (byte & 0x7f) * 2 ** shift;
+            shift += 7;
+        } while (byte & 0x80);
+        return { value, at };
+    };
+    let at = 0;
+    while (at < body.length) {
+        const key = varint(at);
+        at = key.at;
+        const field = Math.floor(key.value / 8);
+        const wireType = key.value % 8;
+        if (wireType === 5) {
+            if (field === 1) fields.fileId = body.readInt32LE(at);
+            if (field === 2) fields.regionId = body.readInt32LE(at);
+            at += 4;
+        } else if (wireType === 2) {
+            const length = varint(at);
+            at = length.at + length.value;
+            if (field === 3) fields.statsConfigs++;
+        } else if (wireType === 0) at = varint(at).at;
+        else if (wireType === 1) at += 8;
+        else break;
+    }
+    return fields;
+}
+
+function describeMessage(
+    direction: GateMessage['direction'],
+    message: Buffer,
+): GateMessage {
+    const event = message.readUInt16LE(0);
+    const isStats =
+        (direction === 'sent' &&
+            event === frontendEvent.setStatsRequirements) ||
+        (direction === 'received' && event === backendEvent.regionStats);
+    if (!isStats) return { direction, event };
+    const { statsConfigs, ...ids } = decodeStatsMessage(message.subarray(8));
+    return {
+        direction,
+        event,
+        ...ids,
+        ...(direction === 'sent' ? { statsConfigs } : {}),
+    };
+}
+
 export class BackendGate {
     private event: number | undefined;
     private held: Array<() => void> = [];
-    /** The event type of each message the frontend sent, in order. */
-    readonly sent: number[] = [];
+    /** Every message through the gate, in the order the page sent or was given it. Kept across reloads. */
+    readonly traffic: GateMessage[] = [];
     get pending() {
         return this.held.length;
+    }
+    /** Where the traffic ends now, to read only what comes after with {@link trafficSince}. */
+    mark() {
+        return this.traffic.length;
+    }
+    trafficSince(mark: number) {
+        return this.traffic.slice(mark);
     }
     arm(event: number) {
         this.event = event;
@@ -297,16 +375,18 @@ export class BackendGate {
             const server = socket.connectToServer();
             socket.onMessage((message) => {
                 if (Buffer.isBuffer(message) && message.length >= 8)
-                    this.sent.push(message.readUInt16LE(0));
+                    this.traffic.push(describeMessage('sent', message));
                 server.send(message);
             });
             server.onMessage((message) => {
-                const send = () => socket.send(message);
-                if (
-                    Buffer.isBuffer(message) &&
-                    message.length >= 8 &&
-                    message.readUInt16LE(0) === this.event
-                )
+                const isMessage =
+                    Buffer.isBuffer(message) && message.length >= 8;
+                const send = () => {
+                    if (isMessage)
+                        this.traffic.push(describeMessage('received', message));
+                    socket.send(message);
+                };
+                if (isMessage && message.readUInt16LE(0) === this.event)
                     this.held.push(send);
                 else send();
             });

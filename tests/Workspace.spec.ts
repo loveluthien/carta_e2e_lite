@@ -27,6 +27,7 @@ import {
     closeGridSettings,
     evidence,
     frontendEvent,
+    type GateMessage,
     grid,
     gridState,
     imageViews,
@@ -4318,8 +4319,15 @@ blend.addSelectedFrame(app.frames[1]);
             const frame = (await getFrames(page)).find(
                 (f) => f.filename === filename,
             )!;
-            const value = (name: string) =>
-                Number(frame.headers.find((h) => h.name === name)?.value);
+            const value = (name: string) => {
+                const pixel = Number(
+                    frame.headers.find((h) => h.name === name)?.value,
+                );
+                expect(Number.isFinite(pixel), `${filename} ${name}`).toBe(
+                    true,
+                );
+                return pixel;
+            };
             return {
                 width: frame.width,
                 height: frame.height,
@@ -4466,7 +4474,7 @@ blend.addSelectedFrame(app.frames[1]);
             ).toBe(false);
 
             await clearSession(page);
-            const sentBefore = gate.sent.length;
+            const restoreStart = gate.mark();
             await openWorkspace(page);
             await expect.poll(() => shown(page)).toEqual(before);
             // The image saved in front is in front again.
@@ -4478,23 +4486,68 @@ blend.addSelectedFrame(app.frames[1]);
                 .poll(() => centreRgb(page, maximum), { timeout: 30_000 })
                 .toEqual(value);
             expect(await workspaceWarnings(page)).toEqual([]);
-            // Before each request over the region, the backend is asked for a statistic of it, then not.
-            const sent = gate.sent
-                .slice(sentBefore)
-                .filter(
-                    (event) =>
-                        event === frontendEvent.setStatsRequirements ||
-                        event === frontendEvent.momentRequest,
-                );
-            const momentRequests = sent.flatMap((event, index) =>
-                event === frontendEvent.momentRequest ? [index] : [],
+            // Before each request over the region, the backend is asked for a statistic of it, answers
+            // with it, and is then asked for none: that is what gets it ready to make moments there.
+            const { fileId, regionId: restoredRegionId } = await page.evaluate(
+                () => {
+                    const frame = (window as any).app.frames[0];
+                    return {
+                        fileId: frame.frameInfo.fileId,
+                        regionId: frame.regionSet.regions.find(
+                            (r: any) => r.name === 'Moment ROI',
+                        ).regionId,
+                    };
+                },
+            );
+            const traffic = gate.trafficSince(restoreStart);
+            const aboutRegion = (message: GateMessage) =>
+                message.fileId === fileId &&
+                message.regionId === restoredRegionId;
+            const momentRequests = traffic.flatMap((message, index) =>
+                message.direction === 'sent' &&
+                message.event === frontendEvent.momentRequest
+                    ? [index]
+                    : [],
             );
             expect(momentRequests).toHaveLength(2);
-            for (const index of momentRequests)
-                expect(sent.slice(index - 2, index)).toEqual([
-                    frontendEvent.setStatsRequirements,
-                    frontendEvent.setStatsRequirements,
+            for (const index of momentRequests) {
+                const handshake = traffic
+                    .slice(0, index)
+                    .filter(
+                        (message) =>
+                            aboutRegion(message) &&
+                            ((message.direction === 'sent' &&
+                                message.event ===
+                                    frontendEvent.setStatsRequirements) ||
+                                (message.direction === 'received' &&
+                                    message.event ===
+                                        backendEvent.regionStats)),
+                    )
+                    .slice(-3);
+                expect(
+                    handshake.map(({ direction, event, statsConfigs }) => ({
+                        direction,
+                        event,
+                        statsConfigs,
+                    })),
+                ).toEqual([
+                    {
+                        direction: 'sent',
+                        event: frontendEvent.setStatsRequirements,
+                        statsConfigs: 1,
+                    },
+                    {
+                        direction: 'received',
+                        event: backendEvent.regionStats,
+                        statsConfigs: undefined,
+                    },
+                    {
+                        direction: 'sent',
+                        event: frontendEvent.setStatsRequirements,
+                        statsConfigs: 0,
+                    },
                 ]);
+            }
 
             // With the region gone, its requests are not saved, and the save says so.
             await snippet(
@@ -4549,7 +4602,8 @@ blend.addSelectedFrame(app.frames[1]);
             expect(
                 (await getFrames(page)).map((frame) => frame.filename),
             ).toEqual(['cube.fits']);
-            // The widgets that showed the moment image fall back to the active one, and say so.
+            // The widgets that showed the moment image fall back to the active one, and say so. These are
+            // the widgets of the layout `openMoments` arranges, which follow the image in front.
             expect(await workspaceWarnings(page)).toEqual([
                 'Skipped making the moment images of cube.fits again',
                 'Could not fully restore the widget spatial-profiler-0: the image it showed was not restored, so it shows the active image',
@@ -4558,13 +4612,17 @@ blend.addSelectedFrame(app.frames[1]);
             ]);
 
             // The image the backend made for the skipped request is closed there, and never shown.
-            const sentBefore = gate.sent.length;
+            const releasedAt = gate.mark();
             gate.release();
             await expect
                 .poll(() =>
-                    gate.sent
-                        .slice(sentBefore)
-                        .includes(frontendEvent.closeFile),
+                    gate
+                        .trafficSince(releasedAt)
+                        .some(
+                            (message) =>
+                                message.direction === 'sent' &&
+                                message.event === frontendEvent.closeFile,
+                        ),
                 )
                 .toBe(true);
             await expect

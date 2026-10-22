@@ -2,7 +2,7 @@
 
 **Source:** [`tests/Workspace.spec.ts`](../tests/Workspace.spec.ts) · **Cases:** 64 · **Project:** `test-group2`
 
-Regression coverage for `carta-frontend-2` branch `zhenkai/3037_workspace_11`, inspected at `94f6fbc5f5`; cases 1–46 were written against `zhenkai/2950_workspace_04` at `6a63133f82`, compared with the dev merge-base `582d07963bd625c94ca436d0f0f5b3159811a3ce`. This plan describes assertions, not a passing-test claim.
+Regression coverage for `carta-frontend-2` branch `zhenkai/3037_workspace_11`, inspected at `907fd548e1`; cases 1–46 were written against `zhenkai/2950_workspace_04` at `6a63133f82`, compared with the dev merge-base `582d07963bd625c94ca436d0f0f5b3159811a3ce`. This plan describes assertions, not a passing-test claim.
 
 ## Setup and checks
 
@@ -14,7 +14,7 @@ Regression coverage for `carta-frontend-2` branch `zhenkai/3037_workspace_11`, i
 - Cases 55–57 open the three catalog images side by side and answer preference writes in the browser through `PreferenceLog`, so grid defaults never reach the shared backend; the log also shows that a restore writes no preference.
 - Case 1 also checks that the spatial profilers' line color and width, set by the test setup, travel in the layout and return.
 - Cases 58–61 use `HD163296_13CO_2-1_subimage.fits`, `HD163296_C18O_2-1_subimage.fits`, `cube.fits`, `matching-cube.fits` and the generated PV image `pv-freq.fits` (OFFSET by FREQ, with beam keywords).
-- Cases 62–64 make moment and PV images of `cube.fits` and start a new session by reloading the page before reopening, so every generated image comes back made again. They never close a generated image in the browser or read values with the cursor: a cursor the backend takes for an image as it closes can bring it down. Images are compared by size, CRPIX and what the canvas draws at the centre of the view. `BackendGate` also records the event type of every message the frontend sends. Backend naming is relied on: kept moment images are numbered, and a PV image restored keeps its name.
+- Cases 62–64 make moment and PV images of `cube.fits` and start a new session by reloading the page before reopening, so every generated image comes back made again. They never close a generated image in the browser or read values with the cursor: a cursor the backend takes for an image as it closes can bring it down. Images are compared by size, CRPIX and what the canvas draws at the centre of the view. `BackendGate` also records every message in both directions, decoding the file and region of statistics requirements and statistics. Backend naming is relied on: kept moment images are numbered, and a PV image restored keeps its name.
 - `BackendGate` passes through the real WebSocket connection and can hold image-open, catalog-open and catalog-row acknowledgments. It never substitutes frames or frontend stores. The race tests release old responses after a newer workspace is active.
 - A restore locks the UI and has no Cancel; making a generated image again has a Skip button (case 63). Cases act through visible controls only before or after a restore, and use the app API for anything that must happen while one runs.
 - Use visible controls for normal operations. Snippets author image settings, launch in-flight loads and select the bounded large catalog. Guard commands are invoked directly when a modal or disabled menu blocks interaction; assertions include visible alerts, menu state, zero writes and recovery after completion.
