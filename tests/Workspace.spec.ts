@@ -2473,7 +2473,7 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'cube-histogram-stokes');
         });
 
-        test('Keeps the saved range as a custom one when the cube histogram stalls', async ({
+        test('Keeps waiting for a cube histogram past 60 s without progress', async ({
             page,
         }, info) => {
             test.setTimeout(180_000);
@@ -2481,31 +2481,40 @@ blend.addSelectedFrame(app.frames[1]);
             await usePerCube95(page);
             const saved = await renderState(page);
             await save(page, database);
-            // No histogram answer arrives, so the restore gives up after 60 s without progress.
+            // Hold every histogram answer for longer than 60 s. The restore has no time limit, so it
+            // still waits for the cube histogram and does not give up on it.
             gate.arm(backendEvent.histogram);
             await page.evaluate(() => {
-                (window as any).workspaceLoad = (
-                    window as any
-                ).app.loadWorkspace('roundtrip');
+                (window as any).workspaceLoadDone = false;
+                (window as any).workspaceLoad = (window as any).app
+                    .loadWorkspace('roundtrip')
+                    .finally(() => {
+                        (window as any).workspaceLoadDone = true;
+                    });
             });
+            const progress = page.getByText(
+                'Loading workspace: cube histogram of stokes-varying.fits',
+            );
+            await expect(progress).toBeVisible();
+            await page.waitForTimeout(65_000);
+            await expect(progress).toBeVisible();
+            expect(
+                await page.evaluate(() => (window as any).workspaceLoadDone),
+            ).toBe(false);
+            gate.release();
             expect(
                 await page.evaluate(() => (window as any).workspaceLoad),
             ).toBe(true);
-            gate.release();
             const restored = await renderState(page);
             expect(restored).toMatchObject({
-                isUsingCubeHistogram: false,
-                percentile: -1,
+                isUsingCubeHistogram: true,
+                progress: 1,
+                percentile: 95,
             });
-            await expect(
-                page.getByTestId('histogram-mode-dropdown'),
-            ).toContainText('Per-channel');
             expect(restored.scaleMin).toBeCloseTo(saved.scaleMin, 6);
             expect(restored.scaleMax).toBeCloseTo(saved.scaleMax, 6);
-            expect((await workspaceWarnings(page)).join('\n')).toContain(
-                'Could not compute the cube histogram of stokes-varying.fits; its percentile range is kept as a custom range',
-            );
-            await evidence(page, info, 'cube-histogram-stall');
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await evidence(page, info, 'cube-histogram-no-time-limit');
         });
     });
 
