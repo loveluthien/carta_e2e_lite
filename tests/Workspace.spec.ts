@@ -4730,7 +4730,7 @@ blend.addSelectedFrame(app.frames[1]);
             // The widgets that showed the moment image fall back to the active one, and say so. These are
             // the widgets of the layout `openMoments` arranges, which follow the image in front.
             expect(await workspaceWarnings(page)).toEqual([
-                'Skipped making the moment images of cube.fits again',
+                'Skipped making the moment images of cube.fits',
                 'Could not fully restore the widget spatial-profiler-0: the image it showed was not restored, so it shows the active image',
                 'Could not fully restore the widget spatial-profiler-1: the image it showed was not restored, so it shows the active image',
                 'Could not fully restore the widget render-config-0: the image it showed was not restored, so it shows the active image',
@@ -4847,8 +4847,8 @@ blend.addSelectedFrame(app.frames[1]);
                     warning.startsWith('Could not make'),
                 ),
             ).toEqual([
-                'Could not make the HiPS image of CDS/P/DSS2/red again: the query is not one this version can read',
-                'Could not make the PV image of cube.fits again: the region it is made over was not restored',
+                'Could not make the HiPS image of CDS/P/DSS2/red: the query is not one this version can read',
+                'Could not make the PV image of cube.fits: the region it is made over was not restored',
             ]);
             expect(
                 warnings
