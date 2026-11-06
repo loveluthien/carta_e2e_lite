@@ -2396,7 +2396,7 @@ blend.addSelectedFrame(app.frames[1]);
             });
             await expect(
                 page.getByText(
-                    /^Loading workspace: cube histogram of HD163296_13CO_2-1_subimage\.fits/,
+                    /^Computing the cube histogram of HD163296_13CO_2-1_subimage\.fits/,
                 ),
             ).toBeVisible();
             gate.release();
@@ -2569,7 +2569,7 @@ blend.addSelectedFrame(app.frames[1]);
                     });
             });
             const progress = page.getByText(
-                'Loading workspace: cube histogram of stokes-varying.fits',
+                'Computing the cube histogram of stokes-varying.fits',
             );
             await expect(progress).toBeVisible();
             await page.waitForTimeout(65_000);
@@ -2608,7 +2608,7 @@ blend.addSelectedFrame(app.frames[1]);
                 ).app.loadWorkspace('roundtrip');
             });
             const progress = page.getByText(
-                'Loading workspace: cube histogram of stokes-varying.fits',
+                'Computing the cube histogram of stokes-varying.fits',
             );
             await expect(progress).toBeVisible();
             await page.getByRole('button', { name: 'Skip' }).click();
@@ -2631,6 +2631,56 @@ blend.addSelectedFrame(app.frames[1]);
                 'Skipped computing the cube histogram of stokes-varying.fits; its percentile range is kept as a custom range; select Per-cube to compute it again',
             ]);
             await evidence(page, info, 'cube-histogram-skip');
+        });
+
+        test('Cancels the restore while it waits for a cube histogram, and leaves the session empty', async ({
+            page,
+        }, info) => {
+            await load(page, 'stokes-varying.fits');
+            await usePerCube95(page);
+            await save(page, database);
+            // Hold the histogram answers so the restore waits on the cube histogram until it is cancelled.
+            gate.arm(backendEvent.histogram);
+            await page.evaluate(() => {
+                (window as any).workspaceLoad = (
+                    window as any
+                ).app.loadWorkspace('roundtrip');
+            });
+            const dialog = page.locator('.workspace-restore-dialog');
+            await expect(dialog).toContainText('Opening workspace "roundtrip"');
+            await expect(
+                dialog.getByTestId('workspace-restore-stage'),
+            ).toHaveText('Finishing the images');
+            await expect(
+                dialog.getByTestId('workspace-restore-step'),
+            ).toContainText(
+                'Computing the cube histogram of stokes-varying.fits',
+            );
+            await dialog.getByTestId('workspace-restore-cancel-button').click();
+            expect(
+                await page.evaluate(() => (window as any).workspaceLoad),
+            ).toBe(false);
+            await expect(dialog).toBeHidden();
+            await expect(
+                page.getByText('Cancelled opening workspace "roundtrip"'),
+            ).toBeVisible();
+            gate.release();
+            await expect
+                .poll(() =>
+                    page.evaluate(() => (window as any).app.frames.length),
+                )
+                .toBe(0);
+            expect(
+                await page.evaluate(
+                    () => (window as any).app.isLoadingWorkspace,
+                ),
+            ).toBe(false);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            // The session is empty, so attach a screenshot of the whole page instead of the image view.
+            await info.attach('restore-cancel', {
+                body: await page.screenshot(),
+                contentType: 'image/png',
+            });
         });
     });
 
@@ -4713,13 +4763,13 @@ blend.addSelectedFrame(app.frames[1]);
             await dialog
                 .getByRole('button', { name: 'Open', exact: true })
                 .click();
-            const progress = page.locator('.task-progress-dialog');
+            const progress = page.locator('.workspace-restore-dialog');
             await expect(progress).toContainText(
-                'Loading workspace: making the moment images of cube.fits',
+                'Making the moment images of cube.fits',
             );
             // The answer is held, so the backend has made the image before Skip is pressed.
             await expect.poll(() => gate.pending).toBe(1);
-            const skip = progress.getByTestId('task-progress-cancel-button');
+            const skip = progress.getByTestId('workspace-restore-skip-button');
             await expect(skip).toHaveText('Skip');
             await skip.click();
             await expect(progress).toBeHidden();
