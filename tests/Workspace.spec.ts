@@ -2344,8 +2344,9 @@ blend.addSelectedFrame(app.frames[1]);
             page,
         }, info) => {
             const defaultRgb = await renderedPixelRgb(page, 8, 8);
+            // The Color panel picks only the end color; the start keeps its #000000 default.
             await new PlaywrightDevPage(page).fillSnippetInput(
-                'const config = app.activeFrame.renderConfig; config.setColorMap("custom"); config.setCustomHexStart("#ff0000"); config.setCustomHexEnd("#00ff00");',
+                'const config = app.activeFrame.renderConfig; config.setCustomHexEnd("#00ff00"); config.setColorMap("custom");',
             );
             await expect
                 .poll(async () => (await renderState(page)).colorMap)
@@ -2357,11 +2358,11 @@ blend.addSelectedFrame(app.frames[1]);
             const workspace = await save(page, database);
             expect(workspace.files[0].renderConfig).toMatchObject({
                 colorMap: 'custom',
-                customColormapHexStart: '#ff0000',
+                customColormapHexStart: '#000000',
                 customColormapHexEnd: '#00ff00',
             });
             await new PlaywrightDevPage(page).fillSnippetInput(
-                'const config = app.activeFrame.renderConfig; config.setCustomHexStart("#000000"); config.setCustomHexEnd("#ffffff"); config.setColorMap("viridis");',
+                'const config = app.activeFrame.renderConfig; config.setCustomHexEnd("#ffffff"); config.setColorMap("viridis");',
             );
             await expect
                 .poll(() => renderedPixelRgb(page, 8, 8))
@@ -2369,7 +2370,7 @@ blend.addSelectedFrame(app.frames[1]);
             await openWorkspace(page);
             expect(await renderState(page)).toMatchObject({
                 colorMap: 'custom',
-                start: '#ff0000',
+                start: '#000000',
                 end: '#00ff00',
             });
             await expect.poll(() => renderedPixelRgb(page, 8, 8)).toEqual(rgb);
@@ -2473,6 +2474,81 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'cube-histogram-stokes');
         });
 
+        test('Computes contour levels of a background image from its cube histogram in its restored Stokes', async ({
+            page,
+        }, info) => {
+            const cubeHistogram = () =>
+                page.evaluate(() => {
+                    const frame = (window as any).app.frames.find(
+                        (f: any) => f.filename === 'stokes-varying.fits',
+                    );
+                    const config = frame.renderConfig;
+                    return {
+                        stokes: frame.requiredPolarizationIndex,
+                        isUsingCubeHistogramContours:
+                            config.isUsingCubeHistogramContours,
+                        progress: config.cubeHistogramProgress,
+                        mean: config.cubeHistogram?.mean,
+                        stdDev: config.cubeHistogram?.stdDev,
+                    };
+                });
+            await load(page, 'stokes-varying.fits');
+            await new PlaywrightDevPage(page).fillSnippetInput(
+                'app.activeFrame.setChannels(0, 1, true);',
+            );
+            await expect
+                .poll(async () => (await cubeHistogram()).stokes)
+                .toBe(1);
+            await page.getByTestId('contour-dialog-button').click();
+            const dialog = page.getByTestId('contour-dialog');
+            await dialog.getByRole('button', { name: 'Per-channel' }).click();
+            await page.getByRole('menuitem', { name: 'Per-cube' }).click();
+            await page
+                .getByRole('alertdialog')
+                .getByRole('button', { name: 'OK' })
+                .click({ timeout: 1000 })
+                .catch(() => {});
+            await expect
+                .poll(async () => (await cubeHistogram()).progress)
+                .toBe(1);
+            const saved = await cubeHistogram();
+            await page
+                .getByTestId('contour-dialog-header-close-button')
+                .click();
+            await load(page, 'cube.fits', true);
+            await activate(page, 'cube.fits');
+            await save(page, database);
+            await openWorkspace(page);
+            // Unlock the contour data source from the active image and pick the Q image behind the
+            // cube, so nothing has asked for its Stokes since the restore.
+            await page.evaluate(() => {
+                const app = (window as any).app;
+                if (app.isFrameLockedToContour) app.toggleFrameContourLock();
+                app.setContourDataSource(
+                    app.frames.find(
+                        (f: any) => f.filename === 'stokes-varying.fits',
+                    ),
+                );
+            });
+            expect(
+                await page.evaluate(
+                    () => (window as any).app.activeFrame.filename,
+                ),
+            ).toBe('cube.fits');
+            await page.getByTestId('contour-dialog-button').click();
+            await expect
+                .poll(async () => (await cubeHistogram()).progress)
+                .toBe(1);
+            const restored = await cubeHistogram();
+            expect(restored).toMatchObject({
+                stokes: 1,
+                isUsingCubeHistogramContours: true,
+            });
+            expect(restored.mean).toBeCloseTo(saved.mean, 6);
+            expect(restored.stdDev).toBeCloseTo(saved.stdDev, 6);
+            await evidence(page, info, 'contour-cube-histogram-stokes');
+        });
+
         test('Keeps waiting for a cube histogram past 60 s without progress', async ({
             page,
         }, info) => {
@@ -2515,6 +2591,46 @@ blend.addSelectedFrame(app.frames[1]);
             expect(restored.scaleMax).toBeCloseTo(saved.scaleMax, 6);
             expect(await workspaceWarnings(page)).toEqual([]);
             await evidence(page, info, 'cube-histogram-no-time-limit');
+        });
+
+        test('Keeps the saved range as a custom one when the user skips the cube histogram', async ({
+            page,
+        }, info) => {
+            await load(page, 'stokes-varying.fits');
+            await usePerCube95(page);
+            const saved = await renderState(page);
+            await save(page, database);
+            // Hold the histogram answers so the restore waits on the cube histogram until it is skipped.
+            gate.arm(backendEvent.histogram);
+            await page.evaluate(() => {
+                (window as any).workspaceLoad = (
+                    window as any
+                ).app.loadWorkspace('roundtrip');
+            });
+            const progress = page.getByText(
+                'Loading workspace: cube histogram of stokes-varying.fits',
+            );
+            await expect(progress).toBeVisible();
+            await page.getByRole('button', { name: 'Skip' }).click();
+            expect(
+                await page.evaluate(() => (window as any).workspaceLoad),
+            ).toBe(true);
+            await expect(progress).toBeHidden();
+            gate.release();
+            const restored = await renderState(page);
+            expect(restored).toMatchObject({
+                isUsingCubeHistogram: false,
+                percentile: -1,
+            });
+            await expect(
+                page.getByTestId('histogram-mode-dropdown'),
+            ).toContainText('Per-channel');
+            expect(restored.scaleMin).toBeCloseTo(saved.scaleMin, 6);
+            expect(restored.scaleMax).toBeCloseTo(saved.scaleMax, 6);
+            expect(await workspaceWarnings(page)).toEqual([
+                'Skipped computing the cube histogram of stokes-varying.fits; its percentile range is kept as a custom range; select Per-cube to compute it again',
+            ]);
+            await evidence(page, info, 'cube-histogram-skip');
         });
     });
 
