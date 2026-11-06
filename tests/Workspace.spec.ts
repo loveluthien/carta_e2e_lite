@@ -177,11 +177,6 @@ async function boxSelect(
     });
     await page.mouse.up();
 }
-async function dismissRestoreAlert(page: Page) {
-    const alert = page.getByRole('alertdialog');
-    await alert.getByRole('button', { name: 'OK' }).click();
-    await expect(alert).toBeHidden();
-}
 async function catalogFileId(page: Page, name: string) {
     return page.evaluate(
         (name) =>
@@ -534,7 +529,7 @@ test.describe('Workspace', () => {
             'Saving the workspace will not include these items.',
         );
         await expect(leftOut.locator('li')).toHaveText([
-            'FailedCould not open the image workspace-missing.fits',
+            /^FailedCould not open the image workspace-missing\.fits: File .*workspace-missing\.fits does not exist$/,
             /^FailedCould not load the catalog .*: the image it belongs to was not restored$/,
         ]);
         await info.attach('restore-report', {
@@ -543,7 +538,8 @@ test.describe('Workspace', () => {
                 .screenshot(),
             contentType: 'image/png',
         });
-        await dismissRestoreAlert(page);
+        // The report says why the image could not be opened, so no alert is shown for it.
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
         await summaryWarning(page, 'roundtrip');
         expect((await workspaceWarnings(page)).join('\n')).toContain(
             'workspace-missing.fits',
@@ -1662,7 +1658,6 @@ app.updateActiveImageByFrame(first);
             ).toEqual([missing.id, missing.id]);
             missing.source.filename = 'workspace-missing.vot';
             await openWorkspace(page);
-            await dismissRestoreAlert(page);
             expect(await catalogState(page)).toHaveLength(1);
             const pixel = await catalogFileId(page, 'catalog-pixel.vot');
             const state = await widgetState(page);
@@ -1721,7 +1716,6 @@ blend.addSelectedFrame(app.frames[1]);
             expect(savedTableFile).toBe('catalog-pixel.vot');
             front.source.filename = 'workspace-missing.fits';
             await openWorkspace(page);
-            await dismissRestoreAlert(page);
             await summaryWarning(page, 'roundtrip');
             await expect
                 .poll(() =>
@@ -1804,7 +1798,6 @@ blend.addSelectedFrame(app.frames[1]);
             });
             workspace.catalogs[0].source.filename = 'workspace-missing.vot';
             await openWorkspace(page);
-            await dismissRestoreAlert(page);
             const fallback = (await widgetState(page)).plots[0];
             expect(fallback.catalog).toBe(
                 await catalogFileId(page, 'catalog-pixel.vot'),
@@ -3464,7 +3457,6 @@ blend.addSelectedFrame(app.frames[1]);
             ws.files[1].spectralCoordinate = 'Bogus (km/s)';
 
             await openWorkspace(page);
-            await dismissRestoreAlert(page);
             await summaryWarning(page, 'roundtrip');
             const warnings = (await workspaceWarnings(page)).join('\n');
             expect(
