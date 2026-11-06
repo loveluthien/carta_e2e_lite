@@ -226,13 +226,15 @@ async function widgetState(page: Page) {
         };
     });
 }
+// The end-of-restore report lists what was not restored as saved. It is modal, so close it.
 async function summaryWarning(page: Page, name: string) {
-    await expect(
-        page
-            .locator('.bp6-toast')
-            .filter({ hasText: `item(s) in workspace "${name}"` }),
-    ).toHaveCount(1);
+    const report = page.locator('.workspace-restore-report-dialog');
+    await expect(report).toContainText(
+        `Workspace "${name}" was not fully restored`,
+    );
     await expect.poll(() => workspaceWarnings(page)).not.toEqual([]);
+    await report.getByTestId('workspace-restore-report-close-button').click();
+    await expect(report).toBeHidden();
 }
 
 function simbadResponse() {
@@ -513,7 +515,7 @@ test.describe('Workspace', () => {
         await evidence(page, info, 'selected');
     });
 
-    test('Skips missing images and attached catalogs with one summary warning', async ({
+    test('Skips missing images and attached catalogs, and lists them in the end-of-restore report', async ({
         page,
     }, info) => {
         await importCatalog(page);
@@ -526,6 +528,22 @@ test.describe('Workspace', () => {
             'catalog-image-shifted.fits',
         ]);
         expect(await catalogState(page)).toEqual([]);
+        const leftOut = page.getByTestId('workspace-restore-report-left-out');
+        await expect(leftOut).toContainText('Not restored (2)');
+        await expect(leftOut).toContainText(
+            'Saving the workspace will not include these items.',
+        );
+        await expect(leftOut.locator('li')).toHaveText([
+            'FailedCould not open the image workspace-missing.fits',
+            /^FailedCould not load the catalog .*: the image it belongs to was not restored$/,
+        ]);
+        await info.attach('restore-report', {
+            body: await page
+                .locator('.workspace-restore-report-dialog')
+                .screenshot(),
+            contentType: 'image/png',
+        });
+        await dismissRestoreAlert(page);
         await summaryWarning(page, 'roundtrip');
         expect((await workspaceWarnings(page)).join('\n')).toContain(
             'workspace-missing.fits',
@@ -1704,6 +1722,7 @@ blend.addSelectedFrame(app.frames[1]);
             front.source.filename = 'workspace-missing.fits';
             await openWorkspace(page);
             await dismissRestoreAlert(page);
+            await summaryWarning(page, 'roundtrip');
             await expect
                 .poll(() =>
                     page.evaluate(
@@ -2607,9 +2626,11 @@ blend.addSelectedFrame(app.frames[1]);
                     window as any
                 ).app.loadWorkspace('roundtrip');
             });
-            const progress = page.getByText(
-                'Computing the cube histogram of stokes-varying.fits',
-            );
+            const progress = page
+                .getByTestId('workspace-restore-step')
+                .getByText(
+                    'Computing the cube histogram of stokes-varying.fits',
+                );
             await expect(progress).toBeVisible();
             await page.getByRole('button', { name: 'Skip' }).click();
             expect(
@@ -2630,6 +2651,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(await workspaceWarnings(page)).toEqual([
                 'Skipped computing the cube histogram of stokes-varying.fits; its percentile range is kept as a custom range; select Per-cube to compute it again',
             ]);
+            await summaryWarning(page, 'roundtrip');
             await evidence(page, info, 'cube-histogram-skip');
         });
 
@@ -4449,7 +4471,7 @@ blend.addSelectedFrame(app.frames[1]);
                 'Could not show cube.fits with its rest frame or its beam',
                 'Could not show pv-freq.fits with offset coordinates',
             ]);
-            await expect(page.locator('.bp6-toast')).toHaveCount(1);
+            await summaryWarning(page, 'unrestorable');
             const restored = await imageSettings(page);
             expect(restored.map((image: any) => image.name)).toEqual([
                 'cube.fits',
