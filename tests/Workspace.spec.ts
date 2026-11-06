@@ -547,6 +547,81 @@ test.describe('Workspace', () => {
         await evidence(page, info, 'missing-image');
     });
 
+    test('Cancels the restore while an image is opening, closes what arrives and shows no alert for a missing image', async ({
+        page,
+    }, info) => {
+        await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+        const workspace = await save(page, database);
+        workspace.files[0].source.filename = 'workspace-missing.fits';
+        // Hold the answers to opening the images, so the restore waits on them until it is cancelled.
+        gate.arm(backendEvent.image);
+        await page.evaluate(() => {
+            (window as any).workspaceLoad = (window as any).app.loadWorkspace(
+                'roundtrip',
+            );
+        });
+        const dialog = page.locator('.workspace-restore-dialog');
+        await expect(
+            dialog.getByTestId('workspace-restore-stage'),
+        ).toContainText('Opening images');
+        await expect.poll(() => gate.pending).toBeGreaterThan(0);
+        await dialog.getByTestId('workspace-restore-cancel-button').click();
+        await expect(dialog).toBeHidden();
+
+        // The answers arrive after Cancel: the error for the missing image, and any image that opened.
+        // The load waits for its image, so it ends only then.
+        gate.release();
+        expect(await page.evaluate(() => (window as any).workspaceLoad)).toBe(
+            false,
+        );
+        await expect
+            .poll(() => page.evaluate(() => (window as any).app.isFileLoading))
+            .toBe(false);
+        await expect
+            .poll(() => page.evaluate(() => (window as any).app.frames.length))
+            .toBe(0);
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
+        await expect(
+            page.locator('.workspace-restore-report-dialog'),
+        ).toBeHidden();
+        await info.attach('restore-cancel-opening', {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
+    });
+
+    test('Saves a thumbnail of the whole app, 1024 pixels wide', async ({
+        page,
+    }) => {
+        const workspace = await save(page, database);
+        const thumbnail = await page.evaluate(async (source: string) => {
+            const image = new Image();
+            image.src = source;
+            await image.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = image.naturalWidth;
+            canvas.height = image.naturalHeight;
+            const context = canvas.getContext('2d')!;
+            context.drawImage(image, 0, 0);
+            const app = document.querySelector('.App') as HTMLElement;
+            // The menu bar is at the top left of the app, outside the image view.
+            const [r, g, b] = context.getImageData(4, 4, 1, 1).data;
+            return {
+                width: image.naturalWidth,
+                height: image.naturalHeight,
+                appHeight: Math.round(
+                    (1024 * app.clientHeight) / app.clientWidth,
+                ),
+                menuBrightness: (r + g + b) / 3,
+            };
+        }, workspace.thumbnail);
+        expect(thumbnail.width).toBe(1024);
+        expect(
+            Math.abs(thumbnail.height - thumbnail.appHeight),
+        ).toBeLessThanOrEqual(2);
+        expect(thumbnail.menuBrightness).toBeGreaterThan(200);
+    });
+
     test('Keeps valid table rows when a saved overlay mapping is invalid', async ({
         page,
     }, info) => {
@@ -2644,6 +2719,17 @@ blend.addSelectedFrame(app.frames[1]);
             expect(await workspaceWarnings(page)).toEqual([
                 'Skipped computing the cube histogram of stokes-varying.fits; its percentile range is kept as a custom range; select Per-cube to compute it again',
             ]);
+            // The image is in the session with a custom range, so the report lists it as changed.
+            const changed = page.getByTestId(
+                'workspace-restore-report-changed',
+            );
+            await expect(changed).toContainText('Restored with changes (1)');
+            await expect(changed.locator('li')).toHaveText([
+                /^Skipped computing the cube histogram of stokes-varying\.fits/,
+            ]);
+            await expect(
+                page.getByTestId('workspace-restore-report-left-out'),
+            ).toHaveCount(0);
             await summaryWarning(page, 'roundtrip');
             await evidence(page, info, 'cube-histogram-skip');
         });
@@ -2691,6 +2777,9 @@ blend.addSelectedFrame(app.frames[1]);
                 ),
             ).toBe(false);
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expect(
+                page.locator('.workspace-restore-report-dialog'),
+            ).toBeHidden();
             // The session is empty, so attach a screenshot of the whole page instead of the image view.
             await info.attach('restore-cancel', {
                 body: await page.screenshot(),
@@ -4463,6 +4552,15 @@ blend.addSelectedFrame(app.frames[1]);
                 'Could not show cube.fits with its rest frame or its beam',
                 'Could not show pv-freq.fits with offset coordinates',
             ]);
+            // Every image is in the session, so nothing is listed as not restored.
+            await expect(
+                page.getByTestId('workspace-restore-report-changed'),
+            ).toContainText(
+                'Could not show pv-freq.fits with offset coordinates',
+            );
+            await expect(
+                page.getByTestId('workspace-restore-report-left-out'),
+            ).toHaveCount(0);
             await summaryWarning(page, 'unrestorable');
             const restored = await imageSettings(page);
             expect(restored.map((image: any) => image.name)).toEqual([
@@ -4799,6 +4897,16 @@ blend.addSelectedFrame(app.frames[1]);
                 'Could not fully restore the widget spatial-profiler-1: the image it showed was not restored, so it shows the active image',
                 'Could not fully restore the widget render-config-0: the image it showed was not restored, so it shows the active image',
             ]);
+            await expect(
+                page
+                    .getByTestId('workspace-restore-report-left-out')
+                    .locator('li'),
+            ).toHaveText([
+                /^SkippedSkipped making the moment images of cube\.fits$/,
+            ]);
+            await expect(
+                page.getByTestId('workspace-restore-report-changed'),
+            ).toContainText('Restored with changes (3)');
 
             // The image the backend made for the skipped request is closed there, and never shown.
             const releasedAt = gate.mark();
