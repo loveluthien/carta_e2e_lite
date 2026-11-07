@@ -890,6 +890,89 @@ test.describe('Workspace', () => {
         });
     }
 
+    test('Waits only once for a SIMBAD mirror that does not respond, and names it for each catalog', async ({
+        page,
+    }, info) => {
+        // The query timeout is counted by the browser, so this test waits the full 60 s once.
+        test.setTimeout(180_000);
+        let requests = 0;
+        let answers = false;
+        await page.route('**/sim-tap/sync?**', async (route) => {
+            requests++;
+            // Hold the request without an answer, like a mirror that accepts it and never replies.
+            if (!answers) return;
+            await route.fulfill({
+                json: simbadResponse(),
+                headers: { 'access-control-allow-origin': '*' },
+            });
+        });
+        const workspace = await save(page, database);
+        const query = (radius: number) => ({
+            associatedImageId: workspace.files[0].id,
+            source: {
+                type: 'simbad',
+                center: { x: 180, y: -30 },
+                system: 'FK5',
+                radius,
+                radiusUnits: 'arcmin',
+                maxObjects: 5,
+            },
+            displayConfig: {
+                imageOverlay: { xAxis: 'ra', yAxis: 'dec', system: 'FK5' },
+            },
+        });
+        workspace.catalogs = [
+            { id: 7, ...query(1) },
+            { id: 8, ...query(2) },
+        ];
+        await page.evaluate(() => {
+            (window as any).workspaceLoad = (window as any).app.loadWorkspace(
+                'roundtrip',
+            );
+        });
+        await expect(
+            page
+                .locator('.workspace-restore-dialog')
+                .getByTestId('workspace-restore-stage'),
+        ).toContainText('Opening catalogs');
+        await expect
+            .poll(
+                () =>
+                    page.evaluate(() => (window as any).app.isLoadingWorkspace),
+                { timeout: 90_000 },
+            )
+            .toBe(false);
+
+        // The second catalog does not wait for the mirror again.
+        expect(requests).toBe(1);
+        expect(await catalogState(page)).toEqual([]);
+        expect(await getFrames(page)).toHaveLength(1);
+        const leftOut = page.getByTestId('workspace-restore-report-left-out');
+        await expect(leftOut).toContainText('Not restored (2)');
+        await expect(leftOut.locator('li')).toHaveText([
+            /^FailedCould not load the catalog .*: Mirror \S+ did not respond within 60 seconds\. The mirror may be unavailable\. Select another mirror site and retry$/,
+            /^FailedCould not load the catalog .*: Mirror \S+ did not respond within 60 seconds to an earlier query\. The mirror may be unavailable\. Select another mirror site and retry$/,
+        ]);
+        await info.attach('restore-report-timeout', {
+            body: await page
+                .locator('.workspace-restore-report-dialog')
+                .screenshot(),
+            contentType: 'image/png',
+        });
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
+        await summaryWarning(page, 'roundtrip');
+
+        // The next restore asks the mirror again, and both catalogs load when it answers.
+        answers = true;
+        await openWorkspace(page);
+        expect(requests).toBe(3);
+        await expect.poll(() => catalogState(page)).toHaveLength(2);
+        await expect
+            .poll(() => canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]))
+            .toBeGreaterThan(0);
+        await evidence(page, info, 'mirror-timeout');
+    });
+
     test('Restores the front image before a background-image catalog binds widgets', async ({
         page,
     }, info) => {
