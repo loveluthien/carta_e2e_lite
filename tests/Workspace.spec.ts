@@ -19,6 +19,7 @@ import {
     backendEvent,
     canvasRgbCount,
     catalog,
+    finishRestore,
     catalogDirectory,
     catalogFolder,
     catalogState,
@@ -230,6 +231,49 @@ async function summaryWarning(page: Page, name: string) {
     await expect.poll(() => workspaceWarnings(page)).not.toEqual([]);
     await report.getByTestId('workspace-restore-report-close-button').click();
     await expect(report).toBeHidden();
+}
+
+/** Returns a saved SIMBAD catalog on the first image of a workspace, as a save writes it. */
+function simbadCatalog(workspace: any, id: number, radius = 1) {
+    return {
+        id,
+        associatedImageId: workspace.files[0].id,
+        source: {
+            type: 'simbad',
+            center: { x: 180, y: -30 },
+            system: 'FK5',
+            radius,
+            radiusUnits: 'arcmin',
+            maxObjects: 5,
+        },
+        displayConfig: {
+            imageOverlay: { xAxis: 'ra', yAxis: 'dec', system: 'FK5' },
+        },
+    };
+}
+/** Starts opening a saved workspace from the app, without waiting for the restore to end. */
+async function startRestore(page: Page, name = 'roundtrip') {
+    await page.evaluate((name) => {
+        (window as any).workspaceLoad = (window as any).app.loadWorkspace(name);
+    }, name);
+}
+/** Chooses a file in the file browser that Recovery opened, from a directory relative to the top level folder. */
+async function chooseInBrowser(
+    page: Page,
+    name: string,
+    directoryPath: string,
+) {
+    const browser = page.getByTestId('file-browser-dialog');
+    await expect(browser).toBeVisible();
+    await browser.locator('.edit-path-button').click();
+    const directory = browser.getByPlaceholder(
+        'Input directory path with respect to the top level folder',
+    );
+    await directory.fill(directoryPath);
+    await directory.press('Enter');
+    await browser.getByText(name, { exact: true }).first().click();
+    await browser.getByTestId('file-browser-choose-button').click();
+    await expect(browser).toBeHidden();
 }
 
 function simbadResponse() {
@@ -518,7 +562,30 @@ test.describe('Workspace', () => {
         await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
         const workspace = await save(page, database);
         workspace.files[0].source.filename = 'workspace-missing.fits';
-        await openWorkspace(page);
+        await startRestore(page);
+        // The restore pauses after the images. Skipping the image names the catalog that goes with it.
+        const recovery = page.getByTestId('workspace-recovery');
+        await expect(recovery).toContainText('Opening images');
+        const item = recovery.getByTestId('workspace-recovery-item');
+        await expect(item).toHaveCount(1);
+        await expect(item).toContainText(
+            /Could not open the image workspace-missing\.fits: File .*workspace-missing\.fits does not exist/,
+        );
+        await expect(
+            page.getByTestId('workspace-recovery-continue-button'),
+        ).toHaveAttribute('aria-disabled', 'true');
+        await item.getByTestId('workspace-recovery-skip-button').click();
+        await expect(
+            item.getByTestId('workspace-recovery-dependents'),
+        ).toHaveText(
+            'Skipping it also leaves out the catalog catalog-sky.vot.',
+        );
+        await info.attach('recovery-skip', {
+            body: await page.locator('.workspace-restore-dialog').screenshot(),
+            contentType: 'image/png',
+        });
+        await page.getByTestId('workspace-recovery-continue-button').click();
+        expect(await finishRestore(page)).toBe(0);
         expect((await getFrames(page)).map((frame) => frame.filename)).toEqual([
             'catalog-image-shifted.fits',
         ]);
@@ -529,8 +596,8 @@ test.describe('Workspace', () => {
             'Saving the workspace will not include these items.',
         );
         await expect(leftOut.locator('li')).toHaveText([
-            /^FailedCould not open the image workspace-missing\.fits: File .*workspace-missing\.fits does not exist$/,
-            /^FailedCould not load the catalog .*: the image it belongs to was not restored$/,
+            /^SkippedCould not open the image workspace-missing\.fits: File .*workspace-missing\.fits does not exist$/,
+            /^SkippedSkipped the catalog .*: the image it belongs to was skipped$/,
         ]);
         await info.attach('restore-report', {
             body: await page
@@ -935,13 +1002,16 @@ test.describe('Workspace', () => {
                 .locator('.workspace-restore-dialog')
                 .getByTestId('workspace-restore-stage'),
         ).toContainText('Opening catalogs');
-        await expect
-            .poll(
-                () =>
-                    page.evaluate(() => (window as any).app.isLoadingWorkspace),
-                { timeout: 90_000 },
-            )
-            .toBe(false);
+        // After the wait, the restore pauses with both catalogs and the reason for each.
+        const recovery = page.getByTestId('workspace-recovery');
+        await expect(recovery).toBeVisible({ timeout: 90_000 });
+        await expect(
+            recovery.getByTestId('workspace-recovery-item'),
+        ).toHaveText([
+            /did not respond within 60 seconds\. The mirror/,
+            /did not respond within 60 seconds to an earlier query\./,
+        ]);
+        expect(await finishRestore(page)).toBe(1);
 
         // The second catalog does not wait for the mirror again.
         expect(requests).toBe(1);
@@ -950,8 +1020,8 @@ test.describe('Workspace', () => {
         const leftOut = page.getByTestId('workspace-restore-report-left-out');
         await expect(leftOut).toContainText('Not restored (2)');
         await expect(leftOut.locator('li')).toHaveText([
-            /^FailedCould not load the catalog .*: Mirror \S+ did not respond within 60 seconds\. The mirror may be unavailable\. Select another mirror site and retry$/,
-            /^FailedCould not load the catalog .*: Mirror \S+ did not respond within 60 seconds to an earlier query\. The mirror may be unavailable\. Select another mirror site and retry$/,
+            /^SkippedCould not load the catalog .*: Mirror \S+ did not respond within 60 seconds\. The mirror may be unavailable\. Select another mirror site and retry$/,
+            /^SkippedCould not load the catalog .*: Mirror \S+ did not respond within 60 seconds to an earlier query\. The mirror may be unavailable\. Select another mirror site and retry$/,
         ]);
         await info.attach('restore-report-timeout', {
             body: await page
@@ -971,6 +1041,189 @@ test.describe('Workspace', () => {
             .poll(() => canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]))
             .toBeGreaterThan(0);
         await evidence(page, info, 'mirror-timeout');
+    });
+
+    test('Opens a missing image from the file the user chooses, and saves the new location in the workspace', async ({
+        page,
+    }, info) => {
+        await importCatalog(page);
+        await plotOverlay(page);
+        const workspace = await save(page, database);
+        workspace.files[0].source.filename = 'workspace-missing.fits';
+        const stored = structuredClone(workspace);
+        const writes = database.writes;
+        await startRestore(page);
+
+        const dialog = page.locator('.workspace-restore-dialog');
+        const item = dialog.getByTestId('workspace-recovery-item');
+        await expect(item).toContainText(
+            'Could not open the image workspace-missing.fits',
+        );
+        // The restore dialog hides while the user chooses the file.
+        await item.getByTestId('workspace-recovery-repoint-button').click();
+        await expect(dialog).toBeHidden();
+        await chooseInBrowser(page, 'catalog-image.fits', catalogDirectory);
+        await expect(dialog).toBeVisible();
+        await expect(
+            item.getByTestId('workspace-recovery-location'),
+        ).toHaveText(/^Opens .*\/catalogs\/catalog-image\.fits \(HDU 0\)$/);
+        await info.attach('recovery-repoint', {
+            body: await dialog.screenshot(),
+            contentType: 'image/png',
+        });
+        await page.getByTestId('workspace-recovery-continue-button').click();
+        expect(await finishRestore(page)).toBe(0);
+
+        // The image and its catalog are back, with the overlay drawn.
+        expect((await getFrames(page)).map((frame) => frame.filename)).toEqual([
+            'catalog-image.fits',
+        ]);
+        await expect.poll(() => catalogState(page)).toHaveLength(1);
+        await expect
+            .poll(() => canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]))
+            .toBeGreaterThan(0);
+        await expect
+            .poll(() => renderedPixelRgb(page, 8, 8))
+            .not.toEqual([0, 0, 0, 0]);
+
+        // The report offers to save the new location, and changes only that in the workspace.
+        const report = page.locator('.workspace-restore-report-dialog');
+        await expect(report).toContainText('was restored from new locations');
+        await expect(
+            report.getByTestId('workspace-restore-report-repointed'),
+        ).toContainText(/catalog-image\.fits/);
+        await expect(
+            report.getByTestId('workspace-restore-report-left-out'),
+        ).toHaveCount(0);
+        expect(database.writes).toBe(writes);
+        const writeBack = report.getByTestId(
+            'workspace-restore-report-write-back-button',
+        );
+        await writeBack.click();
+        await expect(writeBack).toHaveText('New locations saved');
+        await expect(writeBack).toHaveAttribute('aria-disabled', 'true');
+        expect(database.writes).toBe(writes + 1);
+        const written = database.entries.get('roundtrip');
+        expect(written.files[0].source).toEqual({
+            type: 'file',
+            directory: expect.stringMatching(/catalogs$/),
+            filename: 'catalog-image.fits',
+            hdu: '0',
+        });
+        const withoutSources = (saved: any) => ({
+            ...saved,
+            files: saved.files.map(({ source, ...rest }: any) => rest),
+        });
+        expect(withoutSources(written)).toEqual(withoutSources(stored));
+        await info.attach('report-new-locations', {
+            body: await report.screenshot(),
+            contentType: 'image/png',
+        });
+        await report
+            .getByTestId('workspace-restore-report-close-button')
+            .click();
+
+        // The workspace now opens without Recovery or a report.
+        expect(await openWorkspace(page)).toBe(0);
+        await expect(report).toBeHidden();
+        expect((await getFrames(page)).map((frame) => frame.filename)).toEqual([
+            'catalog-image.fits',
+        ]);
+        await evidence(page, info, 'repointed-image');
+    });
+
+    test('Retries a failed SIMBAD query on the mirror the user chooses', async ({
+        page,
+    }, info) => {
+        const hosts: string[] = [];
+        await page.route('**/sim-tap/sync?**', async (route) => {
+            hosts.push(new URL(route.request().url()).host);
+            if (hosts.length === 1)
+                return route.fulfill({
+                    status: 503,
+                    body: 'Mirror unavailable',
+                    headers: { 'access-control-allow-origin': '*' },
+                });
+            await route.fulfill({
+                json: simbadResponse(),
+                headers: { 'access-control-allow-origin': '*' },
+            });
+        });
+        const workspace = await save(page, database);
+        workspace.catalogs = [simbadCatalog(workspace, 7)];
+        await startRestore(page);
+
+        const item = page.getByTestId('workspace-recovery-item');
+        await expect(item).toContainText(
+            /Could not load the catalog from the SIMBAD query: Request to mirror \S+ failed/,
+        );
+        await expect(
+            item.getByTestId('workspace-recovery-repoint-button'),
+        ).toHaveCount(0);
+        const mirror = item.locator('select');
+        const other = (
+            await mirror
+                .locator('option')
+                .evaluateAll((options) =>
+                    options.map(
+                        (option) => (option as HTMLOptionElement).value,
+                    ),
+                )
+        ).find((url) => url !== '' && !url.includes(hosts[0]))!;
+        await mirror.selectOption(other);
+        await item.getByTestId('workspace-recovery-retry-button').click();
+        await info.attach('recovery-retry', {
+            body: await page.locator('.workspace-restore-dialog').screenshot(),
+            contentType: 'image/png',
+        });
+        await page.getByTestId('workspace-recovery-continue-button').click();
+        expect(await finishRestore(page)).toBe(0);
+
+        // The retry asks the chosen mirror, and the catalog is drawn.
+        expect(hosts).toHaveLength(2);
+        expect(hosts[1]).toBe(new URL(other).host);
+        expect(hosts[1]).not.toBe(hosts[0]);
+        await expect.poll(() => catalogState(page)).toHaveLength(1);
+        await expect
+            .poll(() => canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]))
+            .toBeGreaterThan(0);
+        await expect(
+            page.locator('.workspace-restore-report-dialog'),
+        ).toBeHidden();
+        await evidence(page, info, 'retried-query');
+    });
+
+    test('Skips an online query that the user does not wait for, without Recovery', async ({
+        page,
+    }, info) => {
+        let requests = 0;
+        await page.route('**/sim-tap/sync?**', () => {
+            // Hold every request without an answer.
+            requests++;
+        });
+        const workspace = await save(page, database);
+        workspace.catalogs = [simbadCatalog(workspace, 7)];
+        await startRestore(page);
+
+        const step = page.getByTestId('workspace-restore-step');
+        await expect(step).toContainText(
+            'Waiting for the catalog from the SIMBAD query',
+        );
+        await info.attach('query-step', {
+            body: await page.locator('.workspace-restore-dialog').screenshot(),
+            contentType: 'image/png',
+        });
+        await step.getByTestId('workspace-restore-skip-button').click();
+        expect(await finishRestore(page)).toBe(0);
+
+        expect(requests).toBe(1);
+        expect(await catalogState(page)).toEqual([]);
+        expect(await getFrames(page)).toHaveLength(1);
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
+        await expect(
+            page.getByTestId('workspace-restore-report-left-out').locator('li'),
+        ).toHaveText(['SkippedSkipped the catalog from the SIMBAD query']);
+        await evidence(page, info, 'skipped-query');
     });
 
     test('Restores the front image before a background-image catalog binds widgets', async ({

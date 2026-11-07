@@ -144,6 +144,12 @@ export async function save(
     expect(database.entries.has(name)).toBe(true);
     return database.entries.get(name);
 }
+/**
+ * Opens a saved workspace from the Workspace dialog and waits for the restore to end. Each time the
+ * restore pauses for Recovery, Skip all is clicked, so that the items are reported as skipped.
+ *
+ * @returns how many times the restore paused for Recovery.
+ */
 export async function openWorkspace(page: Page, name = 'roundtrip') {
     await new PlaywrightDevPage(page).selectMenuItem('File', 'Open Workspace');
     const dialog = workspaceDialog(page);
@@ -152,10 +158,30 @@ export async function openWorkspace(page: Page, name = 'roundtrip') {
         .getByText(name, { exact: true })
         .click();
     await dialog.getByRole('button', { name: 'Open', exact: true }).click();
+    // The dialog closes only when the restore ends, so wait for the restore first.
+    const recoveries = await finishRestore(page);
     await expect(dialog).toBeHidden();
+    return recoveries;
+}
+/** Waits for the restore that is running to end, and clicks Skip all each time it pauses for Recovery. */
+export async function finishRestore(page: Page, timeout?: number) {
+    const skipAll = page.getByTestId('workspace-recovery-skip-all-button');
+    let recoveries = 0;
     await expect
-        .poll(() => page.evaluate(() => (window as any).app.isLoadingWorkspace))
+        .poll(
+            async () => {
+                if (await skipAll.isVisible()) {
+                    await skipAll.click();
+                    recoveries++;
+                }
+                return page.evaluate(
+                    () => (window as any).app.isLoadingWorkspace,
+                );
+            },
+            { timeout },
+        )
         .toBe(false);
+    return recoveries;
 }
 export async function catalogState(page: Page) {
     return page.evaluate(() => {
