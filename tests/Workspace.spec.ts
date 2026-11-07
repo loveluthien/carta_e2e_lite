@@ -257,11 +257,15 @@ async function startRestore(page: Page, name = 'roundtrip') {
         (window as any).workspaceLoad = (window as any).app.loadWorkspace(name);
     }, name);
 }
-/** Chooses a file in the file browser that Recovery opened, from a directory relative to the top level folder. */
+/**
+ * Chooses a file in the file browser that Recovery opened, from a directory relative to the top
+ * level folder. A double click chooses the file, as the Choose button does.
+ */
 async function chooseInBrowser(
     page: Page,
     name: string,
     directoryPath: string,
+    { doubleClick = false } = {},
 ) {
     const browser = page.getByTestId('file-browser-dialog');
     await expect(browser).toBeVisible();
@@ -271,8 +275,13 @@ async function chooseInBrowser(
     );
     await directory.fill(directoryPath);
     await directory.press('Enter');
-    await browser.getByText(name, { exact: true }).first().click();
-    await browser.getByTestId('file-browser-choose-button').click();
+    const file = browser.getByText(name, { exact: true }).first();
+    if (doubleClick) {
+        await file.dblclick();
+    } else {
+        await file.click();
+        await browser.getByTestId('file-browser-choose-button').click();
+    }
     await expect(browser).toBeHidden();
 }
 
@@ -1062,11 +1071,15 @@ test.describe('Workspace', () => {
         // The restore dialog hides while the user chooses the file.
         await item.getByTestId('workspace-recovery-repoint-button').click();
         await expect(dialog).toBeHidden();
-        await chooseInBrowser(page, 'catalog-image.fits', catalogDirectory);
+        // A double click chooses the file. It does not open the file in place of the session.
+        await chooseInBrowser(page, 'catalog-image.fits', catalogDirectory, {
+            doubleClick: true,
+        });
+        expect(await getFrames(page)).toEqual([]);
         await expect(dialog).toBeVisible();
         await expect(
             item.getByTestId('workspace-recovery-location'),
-        ).toHaveText(/^Opens .*\/catalogs\/catalog-image\.fits \(HDU 0\)$/);
+        ).toHaveText(/^Opens .*\/catalogs\/catalog-image\.fits$/);
         await info.attach('recovery-repoint', {
             body: await dialog.screenshot(),
             contentType: 'image/png',
@@ -1108,7 +1121,6 @@ test.describe('Workspace', () => {
             type: 'file',
             directory: expect.stringMatching(/catalogs$/),
             filename: 'catalog-image.fits',
-            hdu: '0',
         });
         const withoutSources = (saved: any) => ({
             ...saved,
@@ -1191,6 +1203,37 @@ test.describe('Workspace', () => {
             page.locator('.workspace-restore-report-dialog'),
         ).toBeHidden();
         await evidence(page, info, 'retried-query');
+    });
+
+    test('Cancels the restore from the file browser that Recovery opened', async ({
+        page,
+    }) => {
+        const workspace = await save(page, database);
+        workspace.files[0].source.filename = 'workspace-missing.fits';
+        await startRestore(page);
+        await page
+            .getByTestId('workspace-recovery-item')
+            .getByTestId('workspace-recovery-repoint-button')
+            .click();
+        const browser = page.getByTestId('file-browser-dialog');
+        await expect(browser).toBeVisible();
+        // A pick offers no image arithmetic, and can stop the restore.
+        await expect(browser.getByText('Image arithmetic')).toHaveCount(0);
+        await browser.getByTestId('file-browser-cancel-restore-button').click();
+
+        await expect(browser).toBeHidden();
+        await expect(page.locator('.workspace-restore-dialog')).toBeHidden();
+        await expect
+            .poll(() =>
+                page.evaluate(() => (window as any).app.isLoadingWorkspace),
+            )
+            .toBe(false);
+        expect(await getFrames(page)).toEqual([]);
+        expect(
+            await page.evaluate(
+                () => (window as any).app.fileBrowserStore.filePick,
+            ),
+        ).toBeUndefined();
     });
 
     test('Skips an online query that the user does not wait for, without Recovery', async ({
