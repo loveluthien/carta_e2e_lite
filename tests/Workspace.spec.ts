@@ -3736,6 +3736,229 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'spectral-profiler');
         });
 
+        // Author the fitting and moment settings of a spectral profiler on HD163296 in radio
+        // velocity, for the profile of region B, with the moments made from region B. Region A is deleted, so B is renumbered on
+        // restore. The spectral coordinate goes first, as a change of it resets the fitting.
+        async function authorFittingAndMoments(page: Page) {
+            await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+            const saved = await addRegions(page, 1, [
+                rectangle('A', 20),
+                rectangle('B', 30),
+            ]);
+            await page.evaluate(
+                ({ saved }) => {
+                    const app = (window as any).app;
+                    app.widgetsStore.createFloatingWidgetOfType(
+                        'spectral-profiler',
+                    );
+                    const frame = app.frames[1];
+                    frame.setSpectralCoordinate('Radio velocity (km/s)');
+                    const w = app.widgetsStore.spectralProfileWidgets.get(
+                        'spectral-profiler-0',
+                    );
+                    // Fit the profile of region B. A workspace does not save the cursor position,
+                    // so the guesses of a cursor profile are not restored.
+                    w.setRegionId(-1, saved.B);
+                    const fitting = w.fittingStore;
+                    fitting.setFunction(1); // Lorentzian
+                    fitting.setContinuum(1); // 1st order
+                    fitting.setYIntercept(0.01);
+                    fitting.setSlope(0.002);
+                    fitting.setLockedSlope(true);
+                    fitting.setComponents(2);
+                    fitting.components[0].setCenter(5.5);
+                    fitting.components[0].setAmp(0.3);
+                    fitting.components[0].setFwhm(1.2);
+                    fitting.components[0].setLockedCenter(true);
+                    fitting.components[1].setCenter(6.5);
+                    fitting.components[1].setAmp(0.2);
+                    fitting.components[1].setFwhm(0.8);
+                    fitting.components[1].setLockedFwhm(true);
+                    fitting.setIsAutoDetectWithCont(true);
+                    fitting.setEnableResidual(false);
+                    // A fit result is not saved.
+                    fitting.setHasResult(true);
+                    fitting.setResultLog('fitted before the save');
+                    w.selectMoment(9); // MAX_OF_THE_SPECTRUM
+                    w.deselectMoment(1); // INTEGRATED_OF_THE_SPECTRUM
+                    w.selectMomentRegion(saved.B);
+                    w.setMomentMask(1); // Include
+                    w.setSelectedChannelRange(4, 8);
+                    w.setSelectedMaskRange(0.05, 0.5);
+                },
+                { saved },
+            );
+            return saved;
+        }
+
+        const fittingAndMoments = (page: Page) =>
+            widget(
+                page,
+                'spectralProfileWidgets',
+                'spectral-profiler-0',
+                (w) => {
+                    const fitting = w.fittingStore;
+                    const regions = (window as any).app.frames[1].regionSet
+                        .regions;
+                    return {
+                        function: fitting.function,
+                        continuum: fitting.continuum,
+                        yIntercept: fitting.yIntercept,
+                        slope: fitting.slope,
+                        isLockedSlope: fitting.isLockedSlope,
+                        components: fitting.components.map((c: any) => [
+                            c.center,
+                            c.amp,
+                            c.fwhm,
+                            c.isLockedCenter,
+                            c.isLockedFwhm,
+                        ]),
+                        isAutoDetectWithCont: fitting.isAutoDetectWithCont,
+                        isResidualEnabled: fitting.isResidualEnabled,
+                        hasResult: fitting.hasResult,
+                        resultLog: fitting.resultLog,
+                        moments: [...w.selectedMoments],
+                        momentRegion: regions.find(
+                            (region: any) =>
+                                region.regionId === w.momentRegionId,
+                        )?.name,
+                        momentRegionId: w.momentRegionId,
+                        mask: w.momentMask,
+                        channelRange: [...w.channelValueRange],
+                        maskRange: [...w.maskRange],
+                    };
+                },
+            );
+
+        test('Restores the spectral profiler fitting guesses and moment settings through a renumbered region, without the fit result', async ({
+            page,
+        }, info) => {
+            const saved = await authorFittingAndMoments(page);
+
+            const ws = await save(page, database);
+            const savedProfiler = ws.plotWidgets['spectral-profiler-0'];
+            expect(savedProfiler.fitting).toEqual({
+                function: 1,
+                continuum: 1,
+                yIntercept: 0.01,
+                slope: 0.002,
+                yInterceptLocked: false,
+                slopeLocked: true,
+                components: [
+                    {
+                        center: 5.5,
+                        amp: 0.3,
+                        fwhm: 1.2,
+                        centerLocked: true,
+                        ampLocked: false,
+                        fwhmLocked: false,
+                    },
+                    {
+                        center: 6.5,
+                        amp: 0.2,
+                        fwhm: 0.8,
+                        centerLocked: false,
+                        ampLocked: false,
+                        fwhmLocked: true,
+                    },
+                ],
+                autoDetectWithContinuum: true,
+                autoDetectWithFitting: false,
+                residualVisible: false,
+                xUnit: expect.stringMatching(/^Radio velocity \(km\/s\)/),
+                yUnit: expect.any(String),
+            });
+            expect(savedProfiler.moments).toEqual({
+                moments: [9],
+                regionId: saved.B,
+                channelRange: [4, 8],
+                channelUnit: savedProfiler.fitting.xUnit,
+                mask: 1,
+                maskRange: [0.05, 0.5],
+                maskUnit: savedProfiler.fitting.yUnit,
+            });
+            expect(JSON.stringify(savedProfiler)).not.toMatch(/result/i);
+
+            await openWorkspace(page);
+            const restored = await fittingAndMoments(page);
+            expect(restored).toEqual({
+                function: 1,
+                continuum: 1,
+                yIntercept: 0.01,
+                slope: 0.002,
+                isLockedSlope: true,
+                components: [
+                    [5.5, 0.3, 1.2, true, false],
+                    [6.5, 0.2, 0.8, false, true],
+                ],
+                isAutoDetectWithCont: true,
+                isResidualEnabled: false,
+                hasResult: false,
+                resultLog: '',
+                moments: [9],
+                momentRegion: 'B',
+                momentRegionId: expect.any(Number),
+                mask: 1,
+                channelRange: [4, 8],
+                maskRange: [0.05, 0.5],
+            });
+            // The regions were numbered again on restore, so a restore that skipped the ID map would miss B.
+            expect(restored.momentRegionId).not.toBe(saved.B);
+            expect(await workspaceWarnings(page)).toEqual([]);
+
+            // The settings panel shows the first component's guesses.
+            await page
+                .getByTestId('spectral-profiler-0-header-settings-button')
+                .click();
+            await page.getByRole('tab', { name: 'Fitting' }).click();
+            await expect(
+                page.getByTestId('profile-fitting-center-input'),
+            ).toHaveValue('5.5');
+            await evidence(page, info, 'spectral-fitting');
+        });
+
+        test('Sets the fitting guesses to 0 and covers the whole axis when the profile comes back in another spectral coordinate, and says so', async ({
+            page,
+        }, info) => {
+            await authorFittingAndMoments(page);
+            const ws = await save(page, database);
+            // The image comes back in its default spectral coordinate, not in radio velocity.
+            ws.files[1].spectralCoordinate = 'Bogus (km/s)';
+
+            await openWorkspace(page);
+            await summaryWarning(page, 'roundtrip');
+            const warnings = (await workspaceWarnings(page)).join('\n');
+            expect(warnings).toMatch(
+                /Could not fully restore the widget spectral-profiler-0: the fitting guesses were made in "Radio velocity \(km\/s\)[^"]*" on the x axis .*\. The guesses are 0/,
+            );
+            expect(warnings).toMatch(
+                /Could not fully restore the widget spectral-profiler-0: the spectral range of its moments was in "Radio velocity \(km\/s\)[^"]*", but the profile now shows "[^"]+"\. The range covers the whole spectral axis/,
+            );
+            const restored = await fittingAndMoments(page);
+            const bounds = await page.evaluate(() => {
+                const bounds = (window as any).app.frames[1].channelValueBounds;
+                return [bounds.min, bounds.max];
+            });
+            // The settings that do not depend on units still come back.
+            expect(restored).toMatchObject({
+                function: 1,
+                continuum: 1,
+                yIntercept: 0,
+                slope: 0,
+                isLockedSlope: true,
+                components: [
+                    [0, 0, 0, true, false],
+                    [0, 0, 0, false, true],
+                ],
+                moments: [9],
+                momentRegion: 'B',
+                mask: 1,
+                channelRange: bounds,
+                maskRange: [0.05, 0.5],
+            });
+            await evidence(page, info, 'spectral-fitting-other-units');
+        });
+
         test('Restores the Stokes analysis widget settings, colours, binding and every plot range', async ({
             page,
         }, info) => {
