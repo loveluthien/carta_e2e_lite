@@ -4228,6 +4228,12 @@ blend.addSelectedFrame(app.frames[1]);
                 rows: new Set(shown.map((panel) => panel.top)).size,
             };
         };
+        // The grid an image view saved, without the WCS overlay that it saves next to the grid.
+        const gridOf = (view: any) => {
+            const { wcsOverlay, ...saved } = view.widgetSettings;
+            expect(wcsOverlay).toBeDefined();
+            return saved;
+        };
         const row = (count: number, columns: number) => ({
             ids: ['0-0', '1-0', '2-0'].slice(0, count),
             widths: Array(count).fill(columns),
@@ -4270,7 +4276,7 @@ blend.addSelectedFrame(app.frames[1]);
             const workspace = await save(page, database);
             const views = imageViews(workspace.layout);
             expect(views).toHaveLength(1);
-            expect(views[0].widgetSettings).toEqual(fixed);
+            expect(gridOf(views[0])).toEqual(fixed);
 
             // Move the default and the session away from what the workspace saved.
             const again = await openGridSettings(page);
@@ -4402,9 +4408,9 @@ blend.addSelectedFrame(app.frames[1]);
                         page.getByTestId('image-view-header-next-page-button'),
                     ).toBeEnabled();
                     const resaved = await save(page, database, 'resaved');
-                    expect(
-                        imageViews(resaved.layout)[0].widgetSettings,
-                    ).toEqual(session);
+                    expect(gridOf(imageViews(resaved.layout)[0])).toEqual(
+                        session,
+                    );
                 }
             }
             await evidence(page, info, 'image-grid-fallback');
@@ -4416,7 +4422,7 @@ blend.addSelectedFrame(app.frames[1]);
             const workspace = await save(page, database);
             const view = imageViews(workspace.layout)[0];
             // Saved even in single panel mode.
-            expect(view.widgetSettings).toEqual(grid(false, 'dynamic', 2, 2));
+            expect(gridOf(view)).toEqual(grid(false, 'dynamic', 2, 2));
             view.widgetSettings = grid(true, 'fixed', 4, 1);
 
             await openWorkspace(page);
@@ -5183,6 +5189,324 @@ blend.addSelectedFrame(app.frames[1]);
             expect(restored[2].offset.on).toBe(false);
             await activate(page, 'cube.fits');
             await evidence(page, info, 'image-settings-fallback');
+        });
+    });
+
+    // Layer 17: a layout saves how the WCS overlay looks; the workspace saves the custom texts and the switches that show them.
+    test.describe('WCS overlay', () => {
+        let prefs: PreferenceLog;
+        test.beforeEach(async ({ page }) => {
+            prefs = new PreferenceLog();
+            await prefs.install(page);
+        });
+        // The preferences that give the overlay its starting look. Restoring or editing the overlay never writes them.
+        const overlayPreferences = [
+            'astColor',
+            'astGridVisible',
+            'astLabelsVisible',
+            'colorbarVisible',
+            'colorbarInteractive',
+            'colorbarPosition',
+            'colorbarWidth',
+            'colorbarTicksDensity',
+            'colorbarLabelVisible',
+        ];
+        const overlayWrites = () =>
+            prefs.writes.filter((write) =>
+                Object.keys(write).some((key) =>
+                    overlayPreferences.includes(key),
+                ),
+            );
+        const overlayState = (page: Page) =>
+            page.evaluate(() => {
+                const app = (window as any).app;
+                return {
+                    // A workspace keeps the settings that follow the preferences as they are shown.
+                    look: app.overlaySettings.toConfig(true),
+                    texts: app.overlaySettings.toTextConfig(),
+                    titles: app.frames.map(
+                        (frame: any) => frame.titleCustomText,
+                    ),
+                    colorbarLabels: app.frames.map(
+                        (frame: any) => frame.colorbarLabelCustomText,
+                    ),
+                };
+            });
+        const settingsTab = async (page: Page, name: string) => {
+            if (!(await page.locator('.image-view-settings').isVisible()))
+                await page
+                    .getByTestId('image-view-header-settings-button')
+                    .click();
+            await page
+                .locator('.image-view-settings')
+                .getByRole('tab', { name, exact: true })
+                .click();
+            return page.locator(
+                '.image-view-settings [role="tabpanel"][aria-hidden="false"]',
+            );
+        };
+        const closeSettings = async (page: Page) => {
+            await new PlaywrightDevPage(page).closeWidget(
+                'image-view-floating-settings',
+            );
+            await expect(page.locator('.image-view-settings')).toBeHidden();
+        };
+        const field = (panel: Locator, label: RegExp) =>
+            panel.locator('.bp6-form-group').filter({
+                has: panel
+                    .page()
+                    .locator('.bp6-label')
+                    .filter({
+                        hasText: new RegExp(
+                            label.source.replace(/\$$/, '\\s*$'),
+                            label.flags,
+                        ),
+                    }),
+            });
+        const check = (panel: Locator, label: RegExp, checked = true) =>
+            field(panel, label)
+                .getByRole('checkbox')
+                .setChecked(checked, { force: true });
+        // The WCS grid is drawn in this color, so the restored grid can be counted on the overlay canvas.
+        const gridPixels = (page: Page) =>
+            canvasRgbCount(page, '#overlay-canvas', [255, 0, 255], 3);
+
+        test('Restores how the WCS overlay looks from the layout, and the custom title and labels from the workspace, without changing the preferences', async ({
+            page,
+        }, info) => {
+            const carta = new PlaywrightDevPage(page);
+            await load(page, 'cube.fits');
+
+            let panel = await settingsTab(page, 'Global');
+            await field(panel, /^Coordinate system$/)
+                .getByRole('combobox')
+                .selectOption('FK5');
+            panel = await settingsTab(page, 'Title');
+            await check(panel, /^Visible$/);
+            await check(panel, /^Custom text$/);
+            await field(panel, /^Text \(Current image only\)$/)
+                .getByRole('textbox')
+                .fill('A restored title');
+            panel = await settingsTab(page, 'Ticks');
+            await check(panel, /^Draw on all edges$/, false);
+            panel = await settingsTab(page, 'Grids');
+            await check(panel, /^WCS grid$/);
+            await check(panel, /^Custom color$/);
+            panel = await settingsTab(page, 'Numbers');
+            await check(panel, /^Custom format$/);
+            await field(panel, /^Format\s*\(X\)$/)
+                .getByRole('combobox')
+                .selectOption('dms');
+            panel = await settingsTab(page, 'Labels');
+            await check(panel, /^Custom text$/);
+            await field(panel, /^Label text \(X\)$/)
+                .getByRole('textbox')
+                .fill('Right ascension');
+            await field(panel, /^Label text \(Y\)$/)
+                .getByRole('textbox')
+                .fill('Declination');
+            await closeSettings(page);
+            // A swatch saves a named color; a custom one gives the grid a color to count.
+            await carta.fillSnippetInput(
+                'app.overlaySettings.grid.setColor("#ff00ff");',
+            );
+            await expect.poll(() => gridPixels(page)).toBeGreaterThan(0);
+
+            // Opening another image keeps what the session set, instead of the preferences.
+            await load(page, 'matching-cube.fits', true);
+            await activate(page, 'cube.fits');
+            const saved = await overlayState(page);
+            expect(saved.look).toMatchObject({
+                global: { system: 'FK5' },
+                title: { isVisible: true },
+                ticks: { shouldDrawAll: false },
+                grid: {
+                    isVisible: true,
+                    hasCustomColor: true,
+                    color: '#ff00ff',
+                },
+                numbers: { hasCustomFormat: true, formatX: 'dms' },
+            });
+            expect(saved.texts).toEqual({
+                labels: {
+                    hasCustomText: true,
+                    customLabelX: 'Right ascension',
+                    customLabelY: 'Declination',
+                },
+                title: { hasCustomText: true },
+            });
+            expect(saved.titles).toEqual([
+                'A restored title',
+                'matching-cube.fits',
+            ]);
+
+            const workspace = await save(page, database);
+            const views = imageViews(workspace.layout);
+            expect(views[0].widgetSettings.wcsOverlay).toEqual(saved.look);
+            expect(workspace.wcsOverlay).toEqual(saved.texts);
+            expect(
+                workspace.files.map((file: any) => file.titleCustomText),
+            ).toEqual(['A restored title', undefined]);
+
+            // Move the session away from what the workspace saved.
+            await carta.fillSnippetInput(
+                'app.overlaySettings.applyConfig(null); app.overlaySettings.applyTextConfig(); app.frames[0].setTitleCustomText("cube.fits");',
+            );
+            await expect.poll(() => gridPixels(page)).toBe(0);
+
+            await openWorkspace(page);
+            await expect.poll(() => overlayState(page)).toEqual(saved);
+            await activate(page, 'cube.fits');
+            await expect.poll(() => gridPixels(page)).toBeGreaterThan(0);
+            expect(overlayWrites()).toEqual([]);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await evidence(page, info, 'wcs-overlay');
+        });
+
+        test('Shows automatic coordinates when the layout saved image coordinates for images that are matched spatially, and says so', async ({
+            page,
+        }, info) => {
+            await load(page, 'cube.fits');
+            await load(page, 'matching-cube.fits', true);
+            await new PlaywrightDevPage(page).selectMenuItem('Widgets', [
+                'Info Panels',
+                'Image List Widget',
+            ]);
+            await page
+                .locator('.layer-list-widget')
+                .last()
+                .getByTestId('image-list-1-matching-xy')
+                .click();
+            const matchedTo = () =>
+                page.evaluate(
+                    () =>
+                        (window as any).app.frames[1].spatialReference
+                            ?.filename,
+                );
+            await expect.poll(matchedTo).toBe('cube.fits');
+
+            const workspace = await save(page, database);
+            // The settings refuse image coordinates while the images are matched, so write them into the saved layout.
+            imageViews(
+                workspace.layout,
+            )[0].widgetSettings.wcsOverlay.global.system = 'CARTESIAN';
+
+            await openWorkspace(page);
+            await expect
+                .poll(() =>
+                    page.evaluate(
+                        () => (window as any).app.overlaySettings.global.system,
+                    ),
+                )
+                .toBe('AUTO');
+            expect(await matchedTo()).toBe('cube.fits');
+            expect(await workspaceWarnings(page)).toEqual([
+                expect.stringContaining(
+                    'Showed the WCS overlay in automatic coordinates instead of image coordinates, because the images are matched spatially',
+                ),
+            ]);
+            await evidence(page, info, 'wcs-overlay-image-coordinates');
+        });
+
+        test('Leaves the settings that follow the preferences out of a saved layout, so that they still follow the preferences after the layout is applied', async ({
+            page,
+        }, info) => {
+            // Answer the layout save in the browser, so that no layout reaches the shared backend.
+            const savedLayouts: any[] = [];
+            await page.route('**/database/layout', async (route) => {
+                if (route.request().method() !== 'PUT') return route.fallback();
+                savedLayouts.push(route.request().postDataJSON());
+                await route.fulfill({ json: { success: true } });
+            });
+            const carta = new PlaywrightDevPage(page);
+            await load(page, 'cube.fits');
+            await carta.fillSnippetInput(
+                'app.overlaySettings.title.setVisible(true);',
+            );
+
+            await page.getByRole('menuitem', { name: 'View' }).click();
+            await page.getByRole('menuitem', { name: 'Layout' }).click();
+            const table = page.getByTestId('layout-table');
+            await table.getByPlaceholder('New layout name').fill('Overlay E2E');
+            await table.getByRole('button', { name: 'Save' }).click();
+            await expect.poll(() => savedLayouts.length).toBe(1);
+            const wcsOverlay = imageViews(savedLayouts[0].layout)[0]
+                .widgetSettings.wcsOverlay;
+            expect(wcsOverlay.title.isVisible).toBe(true);
+            expect(wcsOverlay.global).not.toHaveProperty('color');
+            expect(wcsOverlay.grid).not.toHaveProperty('isVisible');
+            expect(wcsOverlay.labels).not.toHaveProperty('isVisible');
+            await page.keyboard.press('Escape');
+            await page.keyboard.press('Escape');
+            await expect(table).toBeHidden();
+
+            const overlay = () =>
+                page.evaluate(() => {
+                    const settings = (window as any).app.overlaySettings;
+                    return {
+                        title: settings.title.isVisible,
+                        grid: settings.grid.isVisible,
+                        color: settings.global.color,
+                    };
+                });
+            await page.evaluate(() => {
+                const preferences = (window as any).app.preferenceStore;
+                preferences.setPreference('astGridVisible', true);
+                preferences.setPreference('astColor', '#00ffff');
+            });
+            await expect
+                .poll(overlay)
+                .toEqual({ title: true, grid: true, color: '#00ffff' });
+            // The overlay is drawn in the color of the preference.
+            await expect
+                .poll(() =>
+                    canvasRgbCount(page, '#overlay-canvas', [0, 255, 255], 3),
+                )
+                .toBeGreaterThan(0);
+
+            await page.evaluate(() => {
+                const app = (window as any).app;
+                app.overlaySettings.title.setVisible(false);
+                app.layoutStore.applyLayout('Overlay E2E');
+            });
+            await expect
+                .poll(overlay)
+                .toEqual({ title: true, grid: true, color: '#00ffff' });
+            // The grid still follows the preference after the layout is applied.
+            await page.evaluate(() =>
+                (window as any).app.preferenceStore.setPreference(
+                    'astGridVisible',
+                    false,
+                ),
+            );
+            await expect.poll(overlay).toMatchObject({ grid: false });
+            await evidence(page, info, 'wcs-overlay-saved-layout');
+        });
+
+        test('Returns the WCS overlay to its defaults and the preferences when a preset layout is applied', async ({
+            page,
+        }) => {
+            await load(page, 'cube.fits');
+            await new PlaywrightDevPage(page).fillSnippetInput(
+                'app.overlaySettings.title.setVisible(true); app.overlaySettings.grid.setVisible(true); app.overlaySettings.labels.setCustomText(true);',
+            );
+
+            await new PlaywrightDevPage(page).applyLayout(LayoutName.Default);
+
+            await expect
+                .poll(() =>
+                    page.evaluate(() => {
+                        const overlay = (window as any).app.overlaySettings;
+                        return {
+                            title: overlay.title.isVisible,
+                            grid: overlay.grid.isVisible,
+                            customLabels: overlay.labels.hasCustomText,
+                        };
+                    }),
+                )
+                // A layout leaves the custom texts and their switches to the workspace.
+                .toEqual({ title: false, grid: false, customLabels: true });
+            expect(overlayWrites()).toEqual([]);
         });
     });
 
