@@ -5270,6 +5270,14 @@ blend.addSelectedFrame(app.frames[1]);
         // The WCS grid is drawn in this color, so the restored grid can be counted on the overlay canvas.
         const gridPixels = (page: Page) =>
             canvasRgbCount(page, '#overlay-canvas', [255, 0, 255], 3);
+        // Whether the colorbar is drawn along the top or bottom of the image, instead of at the side.
+        const isColorbarAcross = async (page: Page) => {
+            const box = await page
+                .locator('.colorbar-stage')
+                .first()
+                .boundingBox();
+            return box!.width > box!.height;
+        };
 
         test('Restores how the WCS overlay looks from the layout, and the custom title and labels from the workspace, without changing the preferences', async ({
             page,
@@ -5334,6 +5342,7 @@ blend.addSelectedFrame(app.frames[1]);
                     customLabelY: 'Declination',
                 },
                 title: { hasCustomText: true },
+                colorbar: { hasLabelCustomText: false },
             });
             expect(saved.titles).toEqual([
                 'A restored title',
@@ -5507,6 +5516,60 @@ blend.addSelectedFrame(app.frames[1]);
                 // A layout leaves the custom texts and their switches to the workspace.
                 .toEqual({ title: false, grid: false, customLabels: true });
             expect(overlayWrites()).toEqual([]);
+        });
+
+        test('Restores the colorbar from the layout, and the custom colorbar label of each image from the workspace', async ({
+            page,
+        }, info) => {
+            const carta = new PlaywrightDevPage(page);
+            await load(page, 'cube.fits');
+            expect(await isColorbarAcross(page)).toBe(false);
+
+            const panel = await settingsTab(page, 'Colorbar');
+            await field(panel, /^Position$/)
+                .getByRole('combobox')
+                .selectOption('top');
+            const width = field(panel, /^Width/).getByRole('spinbutton');
+            await width.fill('30');
+            await width.press('Tab');
+            await check(panel, /^Label$/);
+            await check(panel, /^Label custom text$/);
+            await field(panel, /^Label text$/)
+                .getByRole('textbox')
+                .fill('Flux density');
+            await closeSettings(page);
+            await expect.poll(() => isColorbarAcross(page)).toBe(true);
+
+            const saved = await overlayState(page);
+            expect(saved.look.colorbar).toMatchObject({
+                position: 'top',
+                width: 30,
+                isLabelVisible: true,
+            });
+            expect(saved.texts.colorbar).toEqual({ hasLabelCustomText: true });
+            expect(saved.colorbarLabels).toEqual(['Flux density']);
+
+            const workspace = await save(page, database);
+            expect(
+                imageViews(workspace.layout)[0].widgetSettings.wcsOverlay
+                    .colorbar,
+            ).toEqual(saved.look.colorbar);
+            expect(workspace.files[0].colorbarLabelCustomText).toBe(
+                'Flux density',
+            );
+
+            await carta.fillSnippetInput(
+                'app.overlaySettings.applyConfig(null); app.overlaySettings.applyTextConfig(); app.frames[0].setColorbarLabelCustomText(app.frames[0].defaultColorbarLabelText);',
+            );
+            await expect.poll(() => isColorbarAcross(page)).toBe(false);
+
+            await openWorkspace(page);
+            await expect.poll(() => overlayState(page)).toEqual(saved);
+            await expect.poll(() => isColorbarAcross(page)).toBe(true);
+            await expect(page.locator('.colorbar-stage').first()).toBeVisible();
+            expect(overlayWrites()).toEqual([]);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await evidence(page, info, 'wcs-overlay-colorbar');
         });
     });
 
