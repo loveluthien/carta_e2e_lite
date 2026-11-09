@@ -600,13 +600,22 @@ test.describe('Workspace', () => {
         ]);
         expect(await catalogState(page)).toEqual([]);
         const leftOut = page.getByTestId('workspace-restore-report-left-out');
-        await expect(leftOut).toContainText('Not restored (2)');
+        await expect(leftOut).toContainText('Not restored');
         await expect(leftOut).toContainText(
-            'Saving the workspace will not include these items.',
+            'These items are not in the session.',
         );
-        await expect(leftOut.locator('li')).toHaveText([
-            /^SkippedCould not open the image workspace-missing\.fits: File .*workspace-missing\.fits does not exist$/,
-            /^SkippedSkipped the catalog .*: the image it belongs to was skipped$/,
+        // The catalog is listed under the image that it belongs to, without the reason again.
+        const items = leftOut.locator('li.left-out-item');
+        await expect(items.locator('.issue')).toHaveText([
+            /^SkippedThe image workspace-missing\.fits: File .*workspace-missing\.fits does not exist$/,
+        ]);
+        await expect(
+            items
+                .getByTestId('workspace-restore-report-consequences')
+                .locator('li'),
+        ).toHaveText([
+            /^SkippedThe catalog [^:]*$/,
+            /^Catalog widget whose catalog was not restored, now showing .*:Catalog/,
         ]);
         await info.attach('restore-report', {
             body: await page
@@ -1027,11 +1036,17 @@ test.describe('Workspace', () => {
         expect(await catalogState(page)).toEqual([]);
         expect(await getFrames(page)).toHaveLength(1);
         const leftOut = page.getByTestId('workspace-restore-report-left-out');
-        await expect(leftOut).toContainText('Not restored (2)');
-        await expect(leftOut.locator('li')).toHaveText([
-            /^SkippedCould not load the catalog .*: Mirror \S+ did not respond within 60 seconds\. The mirror may be unavailable\. Select another mirror site and retry$/,
-            /^SkippedCould not load the catalog .*: Mirror \S+ did not respond within 60 seconds to an earlier query\. The mirror may be unavailable\. Select another mirror site and retry$/,
+        await expect(leftOut).toContainText('Not restored');
+        // The second query did not wait for the mirror, so it is listed under the first one, without the reason again.
+        const timedOut = leftOut.locator('li.left-out-item');
+        await expect(timedOut.locator('.issue')).toHaveText([
+            /^SkippedThe SIMBAD catalog on \S+: Mirror \S+ did not respond within 60 seconds\. The mirror may be unavailable\. Select another mirror site and retry$/,
         ]);
+        await expect(
+            timedOut
+                .getByTestId('workspace-restore-report-consequences')
+                .locator('li'),
+        ).toHaveText([/^SkippedThe SIMBAD catalog on \S+$/]);
         await info.attach('restore-report-timeout', {
             body: await page
                 .locator('.workspace-restore-report-dialog')
@@ -1265,7 +1280,7 @@ test.describe('Workspace', () => {
         await expect(page.getByRole('alertdialog')).toHaveCount(0);
         await expect(
             page.getByTestId('workspace-restore-report-left-out').locator('li'),
-        ).toHaveText(['SkippedSkipped the catalog from the SIMBAD query']);
+        ).toHaveText([/^SkippedThe SIMBAD catalog on \S+$/]);
         await evidence(page, info, 'skipped-query');
     });
 
@@ -3102,7 +3117,7 @@ blend.addSelectedFrame(app.frames[1]);
             const changed = page.getByTestId(
                 'workspace-restore-report-changed',
             );
-            await expect(changed).toContainText('Restored with changes (1)');
+            await expect(changed).toContainText('Restored with changes');
             await expect(changed.locator('li')).toHaveText([
                 /^Skipped computing the cube histogram of stokes-varying\.fits/,
             ]);
@@ -4148,6 +4163,28 @@ blend.addSelectedFrame(app.frames[1]);
             ws.files[1].spectralCoordinate = 'Bogus (km/s)';
 
             await openWorkspace(page);
+            // The report lists the statistics widget under the image that was left out, and the
+            // histogram, whose region is gone, with the items that are restored with changes.
+            await expect(
+                page
+                    .getByTestId('workspace-restore-report-left-out')
+                    .locator('li.widget-group'),
+            ).toHaveText([
+                /^Widget that showed it now shows the active image:Statistics/,
+            ]);
+            await expect(
+                page
+                    .getByTestId('workspace-restore-report-changed')
+                    .locator('li.widget-group'),
+            ).toHaveText([
+                /^Widget whose region was not restored, now showing the active region:Histogram/,
+            ]);
+            await info.attach('restore-report-widgets', {
+                body: await page
+                    .locator('.workspace-restore-report-dialog')
+                    .screenshot(),
+                contentType: 'image/png',
+            });
             await summaryWarning(page, 'roundtrip');
             const warnings = (await workspaceWarnings(page)).join('\n');
             expect(
@@ -5844,7 +5881,7 @@ blend.addSelectedFrame(app.frames[1]);
 
         test('Skips making moment images again and restores the rest', async ({
             page,
-        }) => {
+        }, info) => {
             await openMoments(page);
             await generate(page, ['0']);
             await save(page, database);
@@ -5886,16 +5923,32 @@ blend.addSelectedFrame(app.frames[1]);
                 'Could not fully restore the widget spatial-profiler-1: the image it showed was not restored, so it shows the active image',
                 'Could not fully restore the widget render-config-0: the image it showed was not restored, so it shows the active image',
             ]);
+            // The report lists the widgets under the skipped request, by their titles.
+            const item = page
+                .getByTestId('workspace-restore-report-left-out')
+                .locator('li.left-out-item');
+            await expect(item.locator('.issue')).toHaveText([
+                /^SkippedThe moment images of cube\.fits$/,
+            ]);
             await expect(
-                page
-                    .getByTestId('workspace-restore-report-left-out')
-                    .locator('li'),
-            ).toHaveText([
-                /^SkippedSkipped making the moment images of cube\.fits$/,
+                item.getByTestId('workspace-restore-report-consequences'),
+            ).toContainText(
+                'Widgets that followed it as the active image now show another image:',
+            );
+            await expect(item.locator('.widget-titles .bp6-tag')).toHaveText([
+                /Profile/,
+                /Profile/,
+                'Render Configuration',
             ]);
             await expect(
                 page.getByTestId('workspace-restore-report-changed'),
-            ).toContainText('Restored with changes (3)');
+            ).toHaveCount(0);
+            await info.attach('restore-report-moments', {
+                body: await page
+                    .locator('.workspace-restore-report-dialog')
+                    .screenshot(),
+                contentType: 'image/png',
+            });
 
             // The image the backend made for the skipped request is closed there, and never shown.
             const releasedAt = gate.mark();
