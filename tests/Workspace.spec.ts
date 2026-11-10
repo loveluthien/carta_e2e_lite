@@ -303,7 +303,6 @@ function simbadResponse() {
 
 // One backend is shared with the other specs; workspace storage and remote services are per-page.
 test.describe('Workspace', () => {
-    test.describe.configure({ mode: 'default' });
     test.setTimeout(90_000);
     let database: WorkspaceDatabase;
     let gate: BackendGate;
@@ -460,6 +459,7 @@ test.describe('Workspace', () => {
             'Size',
         );
         await closeCatalogSettings(page);
+        const screen = await settledScreen(page);
         const workspace = await save(page, database);
         expect(workspace.catalogs[0].displayConfig).toMatchObject({
             sizeAxis: { mapColumn: 'Size' },
@@ -490,6 +490,7 @@ test.describe('Workspace', () => {
                 [4, 6, 8, 10, 12],
             ]);
         // Re-saving proves restored widget tabs refer to workspace IDs, even after reopening.
+        await expectSameScreen(page, info, screen);
         const resaved = await save(page, database, 'resaved');
         expect(resaved.catalogWidgets).toMatchObject(workspace.catalogWidgets);
         await evidence(page, info, 'mapped');
@@ -502,6 +503,9 @@ test.describe('Workspace', () => {
             await importCatalog(page);
             await plotOverlay(page);
             await plot(page, type);
+            // The saved table is changed below, so leave the catalog widget out of the screenshots.
+            const mask = [catalog(page)];
+            const screen = await settledScreen(page, mask);
             const workspace = await save(page, database);
             // Persisted fixture hides plot inputs, while the saved plot still depends on them.
             workspace.catalogs[0].tableConfig.displayedColumns = [
@@ -521,6 +525,7 @@ test.describe('Workspace', () => {
             expect(
                 (await catalogState(page))[0].table.displayedColumns,
             ).toEqual(['Name', 'RAJ2000', 'DEJ2000']);
+            await expectSameScreen(page, info, screen, { mask });
             const resaved = await save(page, database, 'plot-resaved');
             expect(resaved.catalogWidgets).toMatchObject(
                 workspace.catalogWidgets,
@@ -550,6 +555,7 @@ test.describe('Workspace', () => {
             .filter({ hasText: 'Selected only' })
             .locator('input');
         await selectedOnly.locator('xpath=..').click();
+        const screen = await settledScreen(page);
         const workspace = await save(page, database);
         expect(workspace.catalogs[0].selection.rowHashes).toHaveLength(1);
         expect(workspace.catalogs[0].selection.isShowingSelectedData).toBe(
@@ -566,6 +572,7 @@ test.describe('Workspace', () => {
         await expect
             .poll(() => canvasRgbCount(page, '#catalog-canvas', [172, 47, 51]))
             .toBeGreaterThan(0);
+        await expectSameScreen(page, info, screen);
         await evidence(page, info, 'selected');
     });
 
@@ -799,6 +806,7 @@ test.describe('Workspace', () => {
             .click();
         await expect(browser).toBeHidden();
         await expect.poll(() => getFrames(page)).toHaveLength(2);
+        const screen = await settledScreen(page);
         const workspace = await save(page, database);
         expect(workspace.files[1].source).toMatchObject({
             type: 'lel',
@@ -806,6 +814,7 @@ test.describe('Workspace', () => {
         });
         const rgb = await renderedPixelRgb(page, 8, 8);
         await openWorkspace(page);
+        await expectSameScreen(page, info, screen);
         const resaved = await save(page, database, 'lel-resaved');
         expect(resaved.files.map((file: any) => file.source)).toEqual(
             workspace.files.map((file: any) => file.source),
@@ -845,6 +854,7 @@ test.describe('Workspace', () => {
             .poll(() => renderedPixelRgb(page, 8, 8))
             .not.toEqual([0, 0, 0, 0]);
         const rgb = await renderedPixelRgb(page, 8, 8);
+        const screen = await settledScreen(page);
         const resaved = await save(page, database, 'hypercube-resaved');
         expect(resaved.files[0].source.type).toBe('hypercube');
         expect(
@@ -859,6 +869,7 @@ test.describe('Workspace', () => {
         ]);
         await openWorkspace(page, 'hypercube-resaved');
         await expect.poll(() => renderedPixelRgb(page, 8, 8)).toEqual(rgb);
+        await expectSameScreen(page, info, screen);
         await evidence(page, info, 'hypercube');
     });
 
@@ -919,6 +930,7 @@ test.describe('Workspace', () => {
                     canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]),
                 )
                 .toBeGreaterThan(0);
+            const screen = await settledScreen(page);
             const resaved = await save(page, database, 'query-resaved');
             expect(resaved.catalogs[0].source).toEqual(
                 workspace.catalogs[0].source,
@@ -927,6 +939,7 @@ test.describe('Workspace', () => {
             await openWorkspace(page, 'query-resaved');
             expect(requests).toBe(2);
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, service);
         });
     }
@@ -1087,6 +1100,7 @@ test.describe('Workspace', () => {
     }, info) => {
         await importCatalog(page);
         await plotOverlay(page);
+        const screen = await settledScreen(page);
         const workspace = await save(page, database);
         workspace.files[0].source.filename = 'workspace-missing.fits';
         const stored = structuredClone(workspace);
@@ -1163,6 +1177,9 @@ test.describe('Workspace', () => {
             .getByTestId('workspace-restore-report-close-button')
             .click();
 
+        // The image opened from its new location looks as it did before the save.
+        await expectSameScreen(page, info, screen);
+
         // The workspace now opens without Recovery or a report.
         expect(await openWorkspace(page)).toBe(0);
         await expect(report).toBeHidden();
@@ -1174,8 +1191,9 @@ test.describe('Workspace', () => {
 
     test('Puts an image opened from a new file back in its saved place', async ({
         page,
-    }) => {
+    }, info) => {
         await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+        const screen = await settledScreen(page);
         const workspace = await save(page, database);
         workspace.files[0].source.filename = 'workspace-missing.fits';
         await startRestore(page);
@@ -1188,6 +1206,10 @@ test.describe('Workspace', () => {
         await chooseInBrowser(page, 'catalog-image.fits', catalogDirectory);
         await page.getByTestId('workspace-recovery-continue-button').click();
         expect(await finishRestore(page)).toBe(0);
+
+        // Close the report that lists the new location, and compare the app with the one before the save.
+        await page.getByTestId('workspace-restore-report-close-button').click();
+        await expectSameScreen(page, info, screen);
 
         // The first image opens after the second one, and then moves back to the front.
         expect((await getFrames(page)).map((frame) => frame.filename)).toEqual([
@@ -1781,6 +1803,9 @@ test.describe('Workspace', () => {
         await expect
             .poll(() => plotValues(page).then((values) => values.x.length))
             .toBe(125);
+        // The saved table is changed below, so leave the catalog widget out of the screenshots.
+        const mask = [catalog(page)];
+        const screen = await settledScreen(page, mask);
         const workspace = await save(page, database);
         expect(workspace.catalogs[0].tableConfig.loadedRows).toBe(125);
         workspace.catalogs[0].tableConfig.displayedColumns = [
@@ -1796,6 +1821,7 @@ test.describe('Workspace', () => {
         expect(
             (await catalogState(page))[0].table.displayedColumns,
         ).not.toContain('Flux');
+        await expectSameScreen(page, info, screen, { mask });
         await evidence(page, info, 'loaded-rows');
     });
 
@@ -2425,6 +2451,7 @@ blend.addSelectedFrame(app.frames[1]);
             await expect.poll(slope).toBeCloseTo(0.45, 5);
             await boxSelect(page, [10, 3], [20, 8]);
             await expect.poll(slope).toBeCloseTo(0.5, 5);
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(
                 Object.values(workspace.catalogWidgets).find(
@@ -2436,6 +2463,7 @@ blend.addSelectedFrame(app.frames[1]);
                 .poll(async () => (await catalogState(page))[0].selected)
                 .toEqual([0, 1]);
             await expect.poll(slope).toBeCloseTo(0.5, 5);
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'linear-fit');
         });
 
@@ -2464,6 +2492,7 @@ blend.addSelectedFrame(app.frames[1]);
             const plotButton = catalog(page).getByTestId('catalog-plot-button');
             await expect(plotButton).toHaveText('Plot');
             await expect(plotButton).not.toHaveClass(/bp6-intent-danger/);
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(
                 workspace.catalogs[0].displayConfig.imageOverlay,
@@ -2483,6 +2512,7 @@ blend.addSelectedFrame(app.frames[1]);
                 )
                 .toBe(0);
 
+            await expectSameScreen(page, info, screen);
             const none = await save(page, database, 'none-axes');
             Object.assign(none.catalogs[0].displayConfig, {
                 xAxis: 'None',
@@ -2528,6 +2558,15 @@ blend.addSelectedFrame(app.frames[1]);
                     );
                 });
             await expect.poll(sizeMap).toEqual([4, 6, 8, 10, 12]);
+            // Clicking the switch scrolled the column table a little. A workspace does not keep where
+            // a table is scrolled, so scroll it back to the top before the screenshot.
+            await catalog(page)
+                .locator(
+                    '.catalog-overlay-column-header-container .bp6-table-quadrant-scroll-container',
+                )
+                .first()
+                .evaluate((element) => (element.scrollTop = 0));
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(
                 workspace.catalogs[0].tableConfig.displayedColumns,
@@ -2537,6 +2576,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(
                 (await catalogState(page))[0].table.displayedColumns,
             ).not.toContain('Size');
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'hidden-mapped-column');
         });
 
@@ -2884,6 +2924,8 @@ blend.addSelectedFrame(app.frames[1]);
             await expect(
                 catalog(page).getByTestId('catalog-table-filtering-info'),
             ).toContainText('3 filtered entries');
+            // The workspace saves only the applied filter, so take the screenshot before typing another one.
+            const screen = await settledScreen(page);
             await filter.fill('>=40');
             const workspace = await save(page, database);
             expect(
@@ -2894,6 +2936,7 @@ blend.addSelectedFrame(app.frames[1]);
             await expect(
                 catalog(page).getByTestId('catalog-table-filtering-info'),
             ).toContainText('3 filtered entries');
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'applied-filter');
         });
     });
@@ -2984,6 +3027,7 @@ blend.addSelectedFrame(app.frames[1]);
             await load(page, 'HD163296_13CO_2-1_subimage.fits');
             await usePerCube95(page);
             const saved = await renderState(page);
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(workspace.files[0].renderConfig).toMatchObject({
                 useCubeHistogram: true,
@@ -3013,6 +3057,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(restored.scaleMin).toBeCloseTo(saved.scaleMin, 6);
             expect(restored.scaleMax).toBeCloseTo(saved.scaleMax, 6);
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'cube-histogram');
         });
 
@@ -3501,6 +3546,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(before.histogram.minX).toBeDefined();
             expect(before.spatial.minX).toBeDefined();
 
+            const screen = await settledScreen(page);
             const ws = await save(page, database);
             const sv = ws.files.find(
                 (file: any) => file.source.filename === 'stokes-varying.fits',
@@ -3665,6 +3711,7 @@ blend.addSelectedFrame(app.frames[1]);
                 ),
             ).toBe('catalog-image.fits');
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
             const resaved = await save(page, database, 'resaved');
             const resavedImage = resaved.files.find(
                 (file: any) => file.source.filename === 'stokes-varying.fits',
@@ -4015,6 +4062,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(fitted.hasResult).toBe(true);
             expect(fitted.log).not.toBe('');
 
+            const screen = await settledScreen(page);
             const ws = await save(page, database);
             const savedProfiler = ws.plotWidgets['spectral-profiler-0'];
             expect(savedProfiler.fitting).toEqual({
@@ -4119,6 +4167,7 @@ blend.addSelectedFrame(app.frames[1]);
                 expect(value).toBeCloseTo(fitted.residual[index], 9),
             );
 
+            await expectSameScreen(page, info, screen);
             // The settings panel shows the guesses of the component that was selected, the second one.
             await page
                 .getByTestId('spectral-profiler-0-header-settings-button')
@@ -4258,6 +4307,7 @@ blend.addSelectedFrame(app.frames[1]);
                 ),
             ).toBe(true);
 
+            const screen = await settledScreen(page);
             const ws = await save(page, database);
             const sv = ws.files.find(
                 (file: any) => file.source.filename === 'stokes-varying.fits',
@@ -4295,6 +4345,7 @@ blend.addSelectedFrame(app.frames[1]);
                 )
                 .toEqual(before);
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'stokes-analysis');
         });
 
@@ -4899,7 +4950,7 @@ blend.addSelectedFrame(app.frames[1]);
 
         test('Restores the spectral matching type, and leaves an image saved unmatched unmatched when the preferences match new images', async ({
             page,
-        }) => {
+        }, info) => {
             await new PlaywrightDevPage(page).goto();
             await load(page, 'HD163296_13CO_2-1_subimage.fits');
             await load(page, 'HD163296_C18O_2-1_subimage.fits', true);
@@ -4925,6 +4976,7 @@ blend.addSelectedFrame(app.frames[1]);
             const before = await matching();
             expect(before).toMatchObject({ type: 'FREQ', spatial: undefined });
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(workspace.spectralMatchingType).toBe('FREQ');
 
@@ -4945,6 +4997,7 @@ blend.addSelectedFrame(app.frames[1]);
                 );
                 await openWorkspace(page);
                 await expect.poll(matching).toEqual(before);
+                await expectSameScreen(page, info, screen);
             } finally {
                 await setAutoMatching(0);
             }
@@ -4952,7 +5005,7 @@ blend.addSelectedFrame(app.frames[1]);
 
         test('Puts a generated image back at its place in the image list, between the images that were opened', async ({
             page,
-        }) => {
+        }, info) => {
             await new PlaywrightDevPage(page).goto();
             await load(page, 'cube.fits');
             await new PlaywrightDevPage(page).fillSnippetInput(
@@ -4971,6 +5024,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(before[0]).toBe('cube.fits');
             expect(before[2]).toBe('HD163296_13CO_2-1_subimage.fits');
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(workspace.generatedImages[0].images[0].imageListIndex).toBe(
                 1,
@@ -4978,6 +5032,7 @@ blend.addSelectedFrame(app.frames[1]);
 
             await openWorkspace(page);
             await expect.poll(order, { timeout: 30_000 }).toEqual(before);
+            await expectSameScreen(page, info, screen);
         });
 
         test('Restores the widget, animator, dialog, selection, blend and cursor settings of the session', async ({
@@ -5155,7 +5210,7 @@ blend.addSelectedFrame(app.frames[1]);
 
         test('Keeps a solid region solid when the preferences give new regions a dash', async ({
             page,
-        }) => {
+        }, info) => {
             await new PlaywrightDevPage(page).goto();
             await load(page, 'cube.fits');
             const setDashPreference = (length: number) =>
@@ -5181,6 +5236,7 @@ blend.addSelectedFrame(app.frames[1]);
                     );
                 await expect.poll(dashes).toEqual([0, 2]);
 
+                const screen = await settledScreen(page);
                 const workspace = await save(page, database);
                 expect(
                     workspace.files[0].regionsSet.regions.map(
@@ -5190,6 +5246,7 @@ blend.addSelectedFrame(app.frames[1]);
 
                 await openWorkspace(page);
                 await expect.poll(dashes).toEqual([0, 2]);
+                await expectSameScreen(page, info, screen);
             } finally {
                 await setDashPreference(0);
             }
@@ -5307,6 +5364,7 @@ blend.addSelectedFrame(app.frames[1]);
                     .toEqual([0, 0.5, 1]);
             });
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             const [first, second] = workspace.files;
             expect(first.restFrequency).toBeUndefined();
@@ -5354,6 +5412,7 @@ blend.addSelectedFrame(app.frames[1]);
                 .toEqual([55, channelCustom]);
             expect(await workspaceWarnings(page)).toEqual([]);
 
+            await expectSameScreen(page, info, screen);
             await imageAction(page, 1, 'Set rest frequency');
             await expect(page.getByTestId('rest-freq-input-1')).toHaveValue(
                 '219.5635',
@@ -5450,6 +5509,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(before[1].offset.on).toBe(true);
             const secondaryCenter = before[1].offset.center;
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(workspace.files[0].offsetCoordinates).toEqual({
                 center: { x: 11, y: 4 },
@@ -5483,6 +5543,7 @@ blend.addSelectedFrame(app.frames[1]);
                     },
                 ]);
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
             await activate(page, 'cube.fits');
             await viewer.hover();
             await page.getByTestId('overlay-coordinate-button').click();
@@ -5553,6 +5614,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(z).toBeCloseTo(1000 / 299792.458, 6);
             await closeSettings(page);
 
+            const screen = await settledScreen(page);
             const good = await save(page, database, 'rest-frame');
             expect(good.files[0].restFrame).toEqual({
                 enabled: true,
@@ -5586,6 +5648,10 @@ blend.addSelectedFrame(app.frames[1]);
                 shiftMode: 'redshift',
                 velocityConvention: 'optical',
             });
+
+            // The workspace saved before the rejected shift brings back the app as it was then.
+            await openWorkspace(page, 'rest-frame');
+            await expectSameScreen(page, info, screen);
 
             // The controls also set the defaults new images start from, so restore a convention they did not choose.
             const relativistic = database.copy(
@@ -5932,6 +5998,7 @@ blend.addSelectedFrame(app.frames[1]);
                 );
             await expect.poll(matchedTo).toBe('cube.fits');
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             // The settings refuse image coordinates while the images are matched, so write them into the saved layout.
             imageViews(
@@ -5952,6 +6019,11 @@ blend.addSelectedFrame(app.frames[1]);
                     'Showed the WCS overlay in automatic coordinates instead of image coordinates, because the images are matched spatially',
                 ),
             ]);
+            // The coordinates shown are the ones the session had, so close the report and compare.
+            await page
+                .getByTestId('workspace-restore-report-close-button')
+                .click();
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'wcs-overlay-image-coordinates');
         });
 
@@ -6087,6 +6159,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(saved.texts.colorbar).toEqual({ hasLabelCustomText: true });
             expect(saved.colorbarLabels).toEqual(['Flux density']);
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(
                 imageViews(workspace.layout)[0].widgetSettings.wcsOverlay
@@ -6107,6 +6180,7 @@ blend.addSelectedFrame(app.frames[1]);
             await expect(page.locator('.colorbar-stage').first()).toBeVisible();
             expect(overlayWrites()).toEqual([]);
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'wcs-overlay-colorbar');
         });
     });
@@ -6618,7 +6692,7 @@ blend.addSelectedFrame(app.frames[1]);
 
         test('Makes a PV image again along the restored cut, and reports what it cannot make', async ({
             page,
-        }) => {
+        }, info) => {
             await new PlaywrightDevPage(page).goto();
             await load(page, 'cube.fits');
             await snippet(
@@ -6634,6 +6708,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(await activeImage(page)).toBe(pv.filename);
             const before = await shown(page);
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             const cut = workspace.files[0].regionsSet.regions.find(
                 (region: any) => region.name === 'PV cut',
@@ -6664,6 +6739,7 @@ blend.addSelectedFrame(app.frames[1]);
                 .poll(() => centreRgb(page, pv.filename), { timeout: 30_000 })
                 .toEqual(value);
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
 
             // A cut that was not restored, and a query this version cannot read.
             const broken = database.copy('roundtrip', 'broken');
