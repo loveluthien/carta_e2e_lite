@@ -1226,17 +1226,26 @@ test.describe('Workspace', () => {
         await expect(
             item.getByTestId('workspace-recovery-mirror'),
         ).toContainText('Retries on');
-        const mirror = item.locator('select');
-        const other = (
-            await mirror
-                .locator('option')
-                .evaluateAll((options) =>
-                    options.map(
-                        (option) => (option as HTMLOptionElement).value,
-                    ),
-                )
-        ).find((url) => url !== '' && !url.includes(hosts[0]))!;
-        await mirror.selectOption(other);
+        await item.getByTestId('workspace-recovery-mirror-select').click();
+        const options = page.locator('.bp6-select-popover').getByRole('option');
+        await expect(options).toHaveCount(2);
+        // Wait until the menu has faded in.
+        await expect(
+            page.locator(
+                '.bp6-popover-transition-container.bp6-popover-enter-done',
+            ),
+        ).toBeVisible();
+        await info.attach('recovery-mirror-menu', {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
+        const other = options.filter({ hasNotText: hosts[0] });
+        const otherHost = (await other.innerText()).trim();
+        await other.click();
+        await expect(options).toHaveCount(0);
+        await expect(
+            item.getByTestId('workspace-recovery-mirror-select'),
+        ).not.toContainText(hosts[0]);
         await info.attach('recovery-retry', {
             body: await page.locator('.workspace-restore-dialog').screenshot(),
             contentType: 'image/png',
@@ -1246,7 +1255,7 @@ test.describe('Workspace', () => {
 
         // The retry asks the chosen mirror, and the catalog is drawn.
         expect(hosts).toHaveLength(2);
-        expect(hosts[1]).toBe(new URL(other).host);
+        expect(hosts[1]).toBe(otherHost);
         expect(hosts[1]).not.toBe(hosts[0]);
         await expect.poll(() => catalogState(page)).toHaveLength(1);
         await expect
