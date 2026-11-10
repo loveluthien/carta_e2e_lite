@@ -541,3 +541,182 @@ export async function closeGridSettings(page: Page) {
 }
 export const multiPanelSwitch = (page: Page) =>
     page.getByTestId('image-view-header-multipanel-view-switch');
+/**
+ * Takes a screenshot of the whole app, after the app has nothing left to draw. The screenshot is
+ * taken again until two screenshots in a row are the same.
+ *
+ * A cursor that is not frozen follows the mouse, and a workspace does not save it. So the cursor of
+ * the active image is put at the center of the image, and the mouse moves to the top left corner.
+ * Then the cursor information and the cursor profiles show the same point in each screenshot. The
+ * cursor is set through the app, because a widget can cover the center of the image view.
+ */
+export async function settledScreen(page: Page, mask: Locator[] = []) {
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => {
+        const app = (window as any).app;
+        const frame = app.activeFrame;
+        if (frame && !app.isCursorFrozen) {
+            const { width, height } = frame.frameInfo.fileInfoExtended;
+            const center = {
+                x: Math.floor(width / 2),
+                y: Math.floor(height / 2),
+            };
+            frame.setCursorPosition(center);
+            frame.updateCursorRegion(center);
+        }
+    });
+    // A view shows its size for a moment after the layout changes.
+    await expect
+        .poll(() =>
+            page
+                .locator('.image-ratio-popup')
+                .evaluateAll((popups) =>
+                    popups.every(
+                        (popup) => getComputedStyle(popup).opacity === '0',
+                    ),
+                ),
+        )
+        .toBe(true);
+    await expect(page.locator('.bp6-toast')).toHaveCount(0, {
+        timeout: 15_000,
+    });
+    await expect
+        .poll(() => page.evaluate(() => (window as any).app.isLoadingWorkspace))
+        .toBe(false);
+    let previous: Buffer | undefined;
+    for (let attempt = 0; attempt < 20; attempt++) {
+        const shot = await page.screenshot({ animations: 'disabled', mask });
+        if (previous?.equals(shot)) return shot;
+        previous = shot;
+        await page.waitForTimeout(500);
+    }
+    return previous!;
+}
+/**
+ * Checks that the app looks the same as in the screenshot `before`, which `settledScreen` took
+ * before the workspace was saved. A pixel counts as different when one of its color channels
+ * differs by more than `threshold`. The test fails when more than `maxDiffRatio` of the pixels
+ * differ. Both screenshots and a picture of the different pixels are attached to the test.
+ */
+export async function expectSameScreen(
+    page: Page,
+    info: TestInfo,
+    before: Buffer,
+    { mask = [] as Locator[], threshold = 24, maxDiffRatio = 0.002 } = {},
+) {
+    let after = await settledScreen(page, mask);
+    let result = await compareScreens(page, before, after, threshold);
+    // The app can still be drawing a late tile, so look again for a while.
+    const deadline = Date.now() + 15_000;
+    while (result.ratio > maxDiffRatio && Date.now() < deadline) {
+        await page.waitForTimeout(1000);
+        after = await settledScreen(page, mask);
+        result = await compareScreens(page, before, after, threshold);
+    }
+    await info.attach('screen-before-save', {
+        body: before,
+        contentType: 'image/png',
+    });
+    await info.attach('screen-after-open', {
+        body: after,
+        contentType: 'image/png',
+    });
+    await info.attach('screen-difference', {
+        body: result.diff,
+        contentType: 'image/png',
+    });
+    expect(result.size, 'the screenshots have the same size').toEqual(
+        result.expectedSize,
+    );
+    expect(
+        result.ratio,
+        `${result.count} pixels differ between the app before the save and after the open`,
+    ).toBeLessThanOrEqual(maxDiffRatio);
+}
+/** Compares two PNG screenshots in a blank page, so that the app under test is not touched. */
+async function compareScreens(
+    page: Page,
+    before: Buffer,
+    after: Buffer,
+    threshold: number,
+) {
+    const blank = await page.context().newPage();
+    try {
+        const result = await blank.evaluate(
+            async ({ before, after, threshold }) => {
+                const decode = async (base64: string) => {
+                    const bytes = Uint8Array.from(atob(base64), (c) =>
+                        c.charCodeAt(0),
+                    );
+                    const bitmap = await createImageBitmap(
+                        new Blob([bytes], { type: 'image/png' }),
+                    );
+                    const canvas = new OffscreenCanvas(
+                        bitmap.width,
+                        bitmap.height,
+                    );
+                    const context = canvas.getContext('2d')!;
+                    context.drawImage(bitmap, 0, 0);
+                    return context.getImageData(
+                        0,
+                        0,
+                        bitmap.width,
+                        bitmap.height,
+                    );
+                };
+                const a = await decode(before);
+                const b = await decode(after);
+                const width = Math.min(a.width, b.width);
+                const height = Math.min(a.height, b.height);
+                const canvas = new OffscreenCanvas(width, height);
+                const context = canvas.getContext('2d')!;
+                const diff = context.createImageData(width, height);
+                let count = 0;
+                for (let y = 0; y < height; y++) {
+                    for (let x = 0; x < width; x++) {
+                        const i = (y * a.width + x) * 4;
+                        const j = (y * b.width + x) * 4;
+                        const k = (y * width + x) * 4;
+                        let different = false;
+                        for (let c = 0; c < 3; c++)
+                            if (
+                                Math.abs(a.data[i + c] - b.data[j + c]) >
+                                threshold
+                            )
+                                different = true;
+                        if (different) count++;
+                        // Draw a different pixel red, and the others as a faded copy of the screenshot.
+                        diff.data[k] = different ? 255 : 128 + b.data[j] / 2;
+                        diff.data[k + 1] = different
+                            ? 0
+                            : 128 + b.data[j + 1] / 2;
+                        diff.data[k + 2] = different
+                            ? 0
+                            : 128 + b.data[j + 2] / 2;
+                        diff.data[k + 3] = 255;
+                    }
+                }
+                context.putImageData(diff, 0, 0);
+                const blob = await canvas.convertToBlob({ type: 'image/png' });
+                const buffer = new Uint8Array(await blob.arrayBuffer());
+                let binary = '';
+                for (const byte of buffer) binary += String.fromCharCode(byte);
+                return {
+                    count,
+                    ratio: count / (width * height),
+                    size: [b.width, b.height],
+                    expectedSize: [a.width, a.height],
+                    diff: btoa(binary),
+                };
+            },
+            {
+                before: before.toString('base64'),
+                after: after.toString('base64'),
+                threshold,
+            },
+        );
+        return { ...result, diff: Buffer.from(result.diff, 'base64') };
+    } finally {
+        await blank.close();
+    }
+}

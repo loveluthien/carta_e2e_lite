@@ -40,6 +40,8 @@ import {
     plotOverlay,
     PreferenceLog,
     save,
+    settledScreen,
+    expectSameScreen,
     start,
     workspaceDialog,
     workspaceWarnings,
@@ -329,6 +331,7 @@ test.describe('Workspace', () => {
         for (const component of rgb.slice(0, 3))
             expect(component).toBeCloseTo((17 * 255) / 100, -1);
         const before = (await getFrames(page)).map(({ id, ...frame }) => frame);
+        const screen = await settledScreen(page);
         const workspace = await save(page, database);
         expect(workspace.workspaceVersion).toBe(2);
         expect(workspace.files.map((file: any) => file.source.type)).toEqual([
@@ -377,6 +380,7 @@ test.describe('Workspace', () => {
         await expect(page.locator('#raster-canvas').first()).toHaveScreenshot(
             'workspace-images.png',
         );
+        await expectSameScreen(page, info, screen);
     });
 
     test('Restores catalog filters, sorting, row limits and overlay styling', async ({
@@ -407,6 +411,7 @@ test.describe('Workspace', () => {
         await page.getByTestId('catalog-settings-thickness-input').fill('3');
         await page.getByTestId('catalog-settings-thickness-input').press('Tab');
         await closeCatalogSettings(page);
+        const screen = await settledScreen(page);
         const workspace = await save(page, database);
         const saved = workspace.catalogs[0];
         expect(saved.tableConfig.columnSettings.Flux.filter).toBe('>=30');
@@ -426,6 +431,7 @@ test.describe('Workspace', () => {
             .poll(() => canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]))
             .toBeGreaterThan(0);
         await evidence(page, info, 'filtered');
+        await expectSameScreen(page, info, screen);
     });
 
     test('Restores size, color and orientation mappings and per-catalog settings tabs', async ({
@@ -1902,6 +1908,7 @@ blend.addSelectedFrame(second);
 blend.setAlpha(0, 0.8); blend.setAlpha(1, 0.25);
 app.updateActiveImageByFrame(first);
 `);
+        const screen = await settledScreen(page);
         const workspace = await save(page, database);
         expect(workspace.files[1].references).toMatchObject({
             spatial: workspace.files[0].id,
@@ -1917,6 +1924,7 @@ app.updateActiveImageByFrame(first);
             color: '#ff00ff',
         });
         await openWorkspace(page);
+        await expectSameScreen(page, info, screen);
         const resaved = await save(page, database, 'references-resaved');
         expect(resaved.references).toEqual(workspace.references);
         expect(resaved.files.map((file: any) => file.references)).toEqual(
@@ -2946,6 +2954,7 @@ blend.addSelectedFrame(app.frames[1]);
                 .poll(() => renderedPixelRgb(page, 8, 8))
                 .not.toEqual(defaultRgb);
             const rgb = await renderedPixelRgb(page, 8, 8);
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(workspace.files[0].renderConfig).toMatchObject({
                 colorMap: 'custom',
@@ -2965,6 +2974,7 @@ blend.addSelectedFrame(app.frames[1]);
                 end: '#00ff00',
             });
             await expect.poll(() => renderedPixelRgb(page, 8, 8)).toEqual(rgb);
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'custom-colormap');
         });
 
@@ -3740,6 +3750,7 @@ blend.addSelectedFrame(app.frames[1]);
             );
             expect(before.maxX).toBeGreaterThan(before.minX);
 
+            const screen = await settledScreen(page);
             const ws = await save(page, database);
             expect(ws.files[1]).toMatchObject({
                 spectralCoordinate: 'Radio velocity (km/s)',
@@ -3858,6 +3869,7 @@ blend.addSelectedFrame(app.frames[1]);
                 )
                 .toEqual(before);
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'spectral-profiler');
         });
 
@@ -4497,6 +4509,7 @@ blend.addSelectedFrame(app.frames[1]);
             await expect.poll(() => layoutOf(page)).toEqual(row(3, 3));
             await closeGridSettings(page);
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             const views = imageViews(workspace.layout);
             expect(views).toHaveLength(1);
@@ -4539,6 +4552,7 @@ blend.addSelectedFrame(app.frames[1]);
             );
             expect(prefs.gridWrites()).toEqual([]);
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
             await evidence(page, info, 'image-grid');
 
             // A new session opens with the user's default, not the restored grid.
@@ -4968,7 +4982,7 @@ blend.addSelectedFrame(app.frames[1]);
 
         test('Restores the widget, animator, dialog, selection, blend and cursor settings of the session', async ({
             page,
-        }) => {
+        }, info) => {
             test.setTimeout(120_000);
             await new PlaywrightDevPage(page).goto();
             await load(page, 'HD163296_13CO_2-1_subimage.fits');
@@ -5114,7 +5128,7 @@ blend.addSelectedFrame(app.frames[1]);
                 blendContoursVisible: false,
                 cursor: [true, 30, 31],
             });
-
+            const screen = await settledScreen(page);
             await save(page, database);
             // Change the session, so that the restore has to bring each setting back.
             await page.evaluate(() => {
@@ -5136,6 +5150,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(after.dialogs[1][2]).toBeGreaterThan(
                 after.dialogs[0][2] as number,
             );
+            await expectSameScreen(page, info, screen);
         });
 
         test('Keeps a solid region solid when the preferences give new regions a dash', async ({
@@ -5870,6 +5885,7 @@ blend.addSelectedFrame(app.frames[1]);
                 'matching-cube.fits',
             ]);
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             const views = imageViews(workspace.layout);
             expect(views[0].widgetSettings.wcsOverlay).toEqual(saved.look);
@@ -5886,6 +5902,7 @@ blend.addSelectedFrame(app.frames[1]);
 
             await openWorkspace(page);
             await expect.poll(() => overlayState(page)).toEqual(saved);
+            await expectSameScreen(page, info, screen);
             await activate(page, 'cube.fits');
             await expect.poll(() => gridPixels(page)).toBeGreaterThan(0);
             expect(overlayWrites()).toEqual([]);
@@ -6177,13 +6194,21 @@ blend.addSelectedFrame(app.frames[1]);
                 .getByTestId('file-browser-dialog-header-close-button')
                 .click();
             expect(await getFrames(page)).toEqual([]);
+            // The tests turn on code snippets only in memory, and the reload turns them off. Turn them
+            // on again, so that the menu bar looks the same as before the reload.
+            await page.evaluate(() =>
+                (window as any).app.preferenceStore.preferences.set(
+                    'codeSnippetsEnabled',
+                    true,
+                ),
+            );
         }
         const loading = (page: Page) =>
             page.evaluate(() => (window as any).app.isLoadingWorkspace);
 
         test('Makes moment images again over the restored region, as they were shown', async ({
             page,
-        }) => {
+        }, info) => {
             await openMoments(page);
             await snippet(
                 page,
@@ -6234,10 +6259,18 @@ blend.addSelectedFrame(app.frames[1]);
                 kept.filename,
             ]);
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(
                 workspace.files.map((file: any) => file.source.filename),
             ).toEqual(['cube.fits']);
+            // The settings panel of the spectral profiler is open on the Moments tab.
+            expect(workspace.openWidgetSettings).toEqual([
+                expect.objectContaining({
+                    widgetType: 'spectral-profiler',
+                    title: 'Z Profile',
+                }),
+            ]);
             const regionId = workspace.files[0].regionsSet.regions[0].id;
             const requested = {
                 type: 'moment',
@@ -6346,6 +6379,7 @@ blend.addSelectedFrame(app.frames[1]);
                 ]);
             }
 
+            await expectSameScreen(page, info, screen);
             // With the region gone, its requests are not saved, and the save says so.
             await snippet(
                 page,
@@ -6521,6 +6555,7 @@ blend.addSelectedFrame(app.frames[1]);
             );
             expect(images).toEqual(['Gaussian_triple.fits', before.model]);
 
+            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             expect(workspace.generatedImages).toEqual([
                 {
@@ -6570,6 +6605,7 @@ blend.addSelectedFrame(app.frames[1]);
             const after = await fitted();
             expect(after).toEqual({ ...before, residual: undefined });
             expect(await workspaceWarnings(page)).toEqual([]);
+            await expectSameScreen(page, info, screen);
             await new PlaywrightDevPage(page).selectMenuItem(
                 'View',
                 'Image Fitting',
