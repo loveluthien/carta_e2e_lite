@@ -4964,6 +4964,178 @@ blend.addSelectedFrame(app.frames[1]);
             await expect.poll(order, { timeout: 30_000 }).toEqual(before);
         });
 
+        test('Restores the widget, animator, dialog, selection, blend and cursor settings of the session', async ({
+            page,
+        }) => {
+            test.setTimeout(120_000);
+            await new PlaywrightDevPage(page).goto();
+            await load(page, 'HD163296_13CO_2-1_subimage.fits');
+            await load(page, 'HD163296_C18O_2-1_subimage.fits', true);
+            await page.evaluate(async () => {
+                const app = (window as any).app;
+                const widgets = app.widgetsStore;
+                widgets.createFloatingWidgetOfType('spectral-profiler');
+                widgets.createFloatingWidgetOfType('spectral-line-query');
+                widgets.createFloatingWidgetOfType('pv-generator');
+                const [first, second] = app.frames;
+                // The spectral profiler, its moments and fitting, and the lines a query plotted on it.
+                const profiler = [
+                    ...widgets.spectralProfileWidgets.values(),
+                ][0];
+                profiler.setKeep(true);
+                profiler.addSpectralLines([
+                    { species: 'CO', value: 220398.7, qn: '2-1' },
+                ]);
+                const query = [...widgets.spectralLineQueryWidgets.values()][0];
+                query.setQueryRange([220000, 221000]);
+                query.setQueryUnit('MHz');
+                query.setIntensityLimitValue(-3);
+                const pv = [...widgets.pvGeneratorWidgets.values()][0];
+                pv.setWidth(5);
+                pv.setXYRebin(2);
+                // The animator and the channels it plays of the first image.
+                app.animatorStore.setFrameRate(8);
+                app.animatorStore.setStep(2);
+                app.animatorStore.setPlayMode(2);
+                first.setAnimationRange([2, 6]);
+                // The Contour dialog shows the second image, without following the active image.
+                app.toggleFrameContourLock();
+                app.setContourDataSource(second);
+                // Two regions selected together.
+                const a = await first.regionSet.addRegionAsync(
+                    3,
+                    [
+                        { x: 20, y: 20 },
+                        { x: 6, y: 6 },
+                    ],
+                    0,
+                    'A',
+                );
+                const b = await first.regionSet.addRegionAsync(
+                    3,
+                    [
+                        { x: 40, y: 40 },
+                        { x: 6, y: 6 },
+                    ],
+                    0,
+                    'B',
+                );
+                first.regionSet.setSelectionByIds(
+                    [a.regionId, b.regionId],
+                    a.regionId,
+                );
+                // A color blend with its contours hidden.
+                const blend = app.imageViewConfigStore.createColorBlending();
+                blend.toggleContourVisible();
+                app.updateActiveImageByFrame(first);
+                // The analysis dialogs, with the Contour dialog on top, and a frozen cursor.
+                app.dialogStore.showDialog('region-dialog');
+                app.dialogStore.showDialog('contour-dialog');
+                first.setCursorPosition({ x: 30, y: 31 });
+                first.updateCursorRegion({ x: 30, y: 31 });
+                app.setCursorFrozen(true);
+                // Choose the fitting component last. A change of the profile, such as a new region, clears the fitting.
+                profiler.fittingStore.setComponents(2);
+                profiler.fittingStore.setSelectedIndex(1);
+            });
+            const state = () =>
+                page.evaluate(() => {
+                    const app = (window as any).app;
+                    const widgets = app.widgetsStore;
+                    const first = app.frames[0];
+                    const profiler = [
+                        ...widgets.spectralProfileWidgets.values(),
+                    ][0];
+                    const query = [
+                        ...widgets.spectralLineQueryWidgets.values(),
+                    ][0];
+                    const pv = [...widgets.pvGeneratorWidgets.values()][0];
+                    const blend = [
+                        ...app.imageViewConfigStore.colorBlendingImageMap.values(),
+                    ][0];
+                    const regionNames = (ids: number[]) =>
+                        ids
+                            .map(
+                                (id: number) =>
+                                    first.regionSet.regions.find(
+                                        (r: any) => r.regionId === id,
+                                    )?.name,
+                            )
+                            .sort();
+                    return {
+                        keep: profiler.shouldKeep,
+                        fittingComponent: profiler.fittingStore.selectedIndex,
+                        lines: profiler.toWorkspaceConfig({
+                            imageIdOf: () => undefined,
+                        }).spectralLines,
+                        query: [
+                            query.queryRange.slice(),
+                            query.queryUnit,
+                            query.intensityLimitValue,
+                        ],
+                        pv: [pv.width, pv.xyRebin],
+                        animator: [
+                            app.animatorStore.frameRate,
+                            app.animatorStore.step,
+                            app.animatorStore.playMode,
+                            first.animationChannelRange.slice(),
+                        ],
+                        contourSource: app.isFrameLockedToContour
+                            ? 'active'
+                            : app.contourDataSource?.filename,
+                        selectedRegions: regionNames([
+                            ...first.regionSet.selectedRegionIds,
+                        ]),
+                        blendContoursVisible: blend?.isContourVisible,
+                        dialogs: ['region-dialog', 'contour-dialog'].map(
+                            (id) => [
+                                id,
+                                app.dialogStore.dialogVisible.get(id),
+                                app.zIndexManager.findIndex(id),
+                            ],
+                        ),
+                        cursor: [
+                            app.isCursorFrozen,
+                            first.cursorInfo?.posImageSpace?.x,
+                            first.cursorInfo?.posImageSpace?.y,
+                        ],
+                    };
+                });
+            const before = await state();
+            expect(before).toMatchObject({
+                keep: true,
+                fittingComponent: 1,
+                pv: [5, 2],
+                animator: [8, 2, 2, [2, 6]],
+                contourSource: 'HD163296_C18O_2-1_subimage.fits',
+                selectedRegions: ['A', 'B'],
+                blendContoursVisible: false,
+                cursor: [true, 30, 31],
+            });
+
+            await save(page, database);
+            // Change the session, so that the restore has to bring each setting back.
+            await page.evaluate(() => {
+                const app = (window as any).app;
+                app.setCursorFrozen(false);
+                app.animatorStore.setFrameRate(5);
+                app.dialogStore.hideDialog('region-dialog');
+            });
+            await openWorkspace(page);
+            await expect.poll(state, { timeout: 30_000 }).toEqual({
+                ...before,
+                // A restore opens the dialogs again in their order, so their places in the stack are new.
+                dialogs: [
+                    ['region-dialog', true, expect.any(Number)],
+                    ['contour-dialog', true, expect.any(Number)],
+                ],
+            });
+            const after = await state();
+            expect(after.dialogs[1][2]).toBeGreaterThan(
+                after.dialogs[0][2] as number,
+            );
+        });
+
         test('Keeps a solid region solid when the preferences give new regions a dash', async ({
             page,
         }) => {
