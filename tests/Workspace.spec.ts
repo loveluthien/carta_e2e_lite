@@ -3863,7 +3863,8 @@ blend.addSelectedFrame(app.frames[1]);
 
         // Author the fitting and moment settings of a spectral profiler on HD163296 in radio
         // velocity, for the profile of region B, with the moments made from region B. Region A is deleted, so B is renumbered on
-        // restore. The spectral coordinate goes first, as a change of it resets the fitting.
+        // restore. The spectral coordinate goes first, as a change of it resets the fitting. Fit the
+        // profile when it has arrived, so that the workspace saves a fit result.
         async function authorFittingAndMoments(page: Page) {
             await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
             const saved = await addRegions(page, 1, [
@@ -3901,9 +3902,6 @@ blend.addSelectedFrame(app.frames[1]);
                     fitting.components[1].setLockedFwhm(true);
                     fitting.setIsAutoDetectWithCont(true);
                     fitting.setEnableResidual(false);
-                    // A fit result is not saved.
-                    fitting.setHasResult(true);
-                    fitting.setResultLog('fitted before the save');
                     w.selectMoment(9); // MAX_OF_THE_SPECTRUM
                     w.deselectMoment(1); // INTEGRATED_OF_THE_SPECTRUM
                     w.selectMomentRegion(saved.B);
@@ -3913,8 +3911,52 @@ blend.addSelectedFrame(app.frames[1]);
                 },
                 { saved },
             );
+            await page.waitForFunction(
+                () =>
+                    (window as any).app.widgetsStore.spectralProfileWidgets.get(
+                        'spectral-profiler-0',
+                    ).isFittingProfileComplete,
+            );
+            await page.evaluate(() =>
+                (window as any).app.widgetsStore.spectralProfileWidgets
+                    .get('spectral-profiler-0')
+                    .fittingStore.fitData(),
+            );
             return saved;
         }
+
+        /** Returns the fit result of the spectral profiler: the fitted values, the log and the residual. */
+        const fitResult = (page: Page) =>
+            widget(
+                page,
+                'spectralProfileWidgets',
+                'spectral-profiler-0',
+                (w) => {
+                    const fitting = w.fittingStore;
+                    return {
+                        hasResult: fitting.hasResult,
+                        values: [
+                            fitting.resultYIntercept,
+                            fitting.resultYInterceptError,
+                            fitting.resultSlope,
+                            ...fitting.components.flatMap((c: any) => [
+                                c.resultCenter,
+                                c.resultCenterError,
+                                c.resultAmp,
+                                c.resultAmpError,
+                                c.resultFwhm,
+                                c.resultFwhmError,
+                                c.resultIntegral,
+                                c.resultIntegralError,
+                            ]),
+                        ],
+                        log: fitting.resultLog,
+                        residual: Array.from(
+                            fitting.resultResidual as ArrayLike<number>,
+                        ),
+                    };
+                },
+            );
 
         const fittingAndMoments = (page: Page) =>
             widget(
@@ -3940,8 +3982,6 @@ blend.addSelectedFrame(app.frames[1]);
                         ]),
                         isAutoDetectWithCont: fitting.isAutoDetectWithCont,
                         isResidualEnabled: fitting.isResidualEnabled,
-                        hasResult: fitting.hasResult,
-                        resultLog: fitting.resultLog,
                         moments: [...w.selectedMoments],
                         momentRegion: regions.find(
                             (region: any) =>
@@ -3955,10 +3995,13 @@ blend.addSelectedFrame(app.frames[1]);
                 },
             );
 
-        test('Restores the spectral profiler fitting guesses and moment settings through a renumbered region, without the fit result', async ({
+        test('Restores the spectral profiler fitting guesses, fit result and moment settings through a renumbered region', async ({
             page,
         }, info) => {
             const saved = await authorFittingAndMoments(page);
+            const fitted = await fitResult(page);
+            expect(fitted.hasResult).toBe(true);
+            expect(fitted.log).not.toBe('');
 
             const ws = await save(page, database);
             const savedProfiler = ws.plotWidgets['spectral-profiler-0'];
@@ -3992,6 +4035,15 @@ blend.addSelectedFrame(app.frames[1]);
                 residualVisible: false,
                 xUnit: expect.stringMatching(/^Radio velocity \(km\/s\)/),
                 yUnit: expect.any(String),
+                result: {
+                    yIntercept: expect.any(Number),
+                    yInterceptError: expect.anything(),
+                    slope: expect.any(Number),
+                    // The slope is locked, so it has no error. JSON cannot write NaN, so it is null.
+                    slopeError: null,
+                    components: [expect.any(Object), expect.any(Object)],
+                    log: fitted.log,
+                },
             });
             expect(savedProfiler.moments).toEqual({
                 moments: [9],
@@ -4002,7 +4054,10 @@ blend.addSelectedFrame(app.frames[1]);
                 maskRange: [0.05, 0.5],
                 maskUnit: savedProfiler.fitting.yUnit,
             });
-            expect(JSON.stringify(savedProfiler)).not.toMatch(/result/i);
+            // The residual has one value for each channel. A restore computes it, so it is not saved.
+            expect(JSON.stringify(savedProfiler)).not.toMatch(
+                /residual"?:\s*\[/i,
+            );
 
             await openWorkspace(page);
             const restored = await fittingAndMoments(page);
@@ -4018,8 +4073,6 @@ blend.addSelectedFrame(app.frames[1]);
                 ],
                 isAutoDetectWithCont: true,
                 isResidualEnabled: false,
-                hasResult: false,
-                resultLog: '',
                 moments: [9],
                 momentRegion: 'B',
                 momentRegionId: expect.any(Number),
@@ -4030,6 +4083,27 @@ blend.addSelectedFrame(app.frames[1]);
             // The regions were numbered again on restore, so a restore that skipped the ID map would miss B.
             expect(restored.momentRegionId).not.toBe(saved.B);
             expect(await workspaceWarnings(page)).toEqual([]);
+
+            // The fit result is shown when the whole profile has arrived. The restore computes the
+            // residual from the profile, so it is close to the residual of the fit, not equal.
+            await expect
+                .poll(async () => (await fitResult(page)).hasResult)
+                .toBe(true);
+            const restoredResult = await fitResult(page);
+            const finiteOrNaN = (values: unknown[]) =>
+                values.map((value) =>
+                    typeof value === 'number' && isFinite(value) ? value : NaN,
+                );
+            expect(finiteOrNaN(restoredResult.values)).toEqual(
+                finiteOrNaN(fitted.values),
+            );
+            expect(restoredResult.log).toBe(fitted.log);
+            expect(restoredResult.residual).toHaveLength(
+                fitted.residual.length,
+            );
+            restoredResult.residual.forEach((value, index) =>
+                expect(value).toBeCloseTo(fitted.residual[index], 9),
+            );
 
             // The settings panel shows the first component's guesses.
             await page
@@ -4054,7 +4128,7 @@ blend.addSelectedFrame(app.frames[1]);
             await summaryWarning(page, 'roundtrip');
             const warnings = (await workspaceWarnings(page)).join('\n');
             expect(warnings).toMatch(
-                /Could not fully restore the widget spectral-profiler-0: the fitting guesses were made in "Radio velocity \(km\/s\)[^"]*" on the x axis .*\. The guesses are 0/,
+                /Could not fully restore the widget spectral-profiler-0: the fitting guesses were made in "Radio velocity \(km\/s\)[^"]*" on the x axis .*\. The guesses are 0, and the fit result is not shown/,
             );
             expect(warnings).toMatch(
                 /Could not fully restore the widget spectral-profiler-0: the spectral range of its moments was in "Radio velocity \(km\/s\)[^"]*", but the profile now shows "[^"]+"\. The range covers the whole spectral axis/,
@@ -4081,6 +4155,7 @@ blend.addSelectedFrame(app.frames[1]);
                 channelRange: bounds,
                 maskRange: [0.05, 0.5],
             });
+            expect((await fitResult(page)).hasResult).toBe(false);
             await evidence(page, info, 'spectral-fitting-other-units');
         });
 
