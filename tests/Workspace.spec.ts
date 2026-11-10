@@ -607,16 +607,21 @@ test.describe('Workspace', () => {
         );
         // The catalog is listed under the image that it belongs to, without the reason again.
         const items = leftOut.locator('li.left-out-item');
-        await expect(items.locator('.issue')).toHaveText([
-            /^SkippedThe image workspace-missing\.fits: File .*workspace-missing\.fits does not exist$/,
+        // The item names the image with its outcome, and gives the reason on the line below.
+        await expect(items.locator(':scope > .issue')).toHaveText([
+            /^The image workspace-missing\.fitsSkipped$/,
         ]);
-        await expect(
-            items
-                .getByTestId('workspace-restore-report-consequences')
-                .locator('li'),
-        ).toHaveText([
-            /^SkippedThe catalog [^:]*$/,
-            /^Catalog widget whose catalog was not restored, now showing .*:Catalog/,
+        await expect(items.locator(':scope > .item-reason')).toHaveText([
+            /^File .*workspace-missing\.fits does not exist$/,
+        ]);
+        const consequences = items.getByTestId(
+            'workspace-restore-report-consequences',
+        );
+        await expect(consequences.locator('li')).toHaveText([
+            /^The catalog [^:]*$/,
+        ]);
+        await expect(consequences.locator('.widget-group')).toHaveText([
+            /^Catalog widget whose catalog was not restored, now showing [^:]*Catalog$/,
         ]);
         await info.attach('restore-report', {
             body: await page
@@ -1040,14 +1045,17 @@ test.describe('Workspace', () => {
         await expect(leftOut).toContainText('Not restored');
         // The second query did not wait for the mirror, so it is listed under the first one, without the reason again.
         const timedOut = leftOut.locator('li.left-out-item');
-        await expect(timedOut.locator('.issue')).toHaveText([
-            /^SkippedThe SIMBAD catalog on \S+: Mirror \S+ did not respond within 60 seconds\. The mirror may be unavailable\. Select another mirror site and retry$/,
+        await expect(timedOut.locator(':scope > .issue')).toHaveText([
+            /^The SIMBAD catalog on \S+Skipped$/,
+        ]);
+        await expect(timedOut.locator(':scope > .item-reason')).toHaveText([
+            /^Mirror \S+ did not respond within 60 seconds\. The mirror may be unavailable\. Select another mirror site and retry$/,
         ]);
         await expect(
             timedOut
                 .getByTestId('workspace-restore-report-consequences')
                 .locator('li'),
-        ).toHaveText([/^SkippedThe SIMBAD catalog on \S+$/]);
+        ).toHaveText([/^The SIMBAD catalog on \S+$/]);
         await info.attach('restore-report-timeout', {
             body: await page
                 .locator('.workspace-restore-report-dialog')
@@ -1306,8 +1314,10 @@ test.describe('Workspace', () => {
         expect(await getFrames(page)).toHaveLength(1);
         await expect(page.getByRole('alertdialog')).toHaveCount(0);
         await expect(
-            page.getByTestId('workspace-restore-report-left-out').locator('li'),
-        ).toHaveText([/^SkippedThe SIMBAD catalog on \S+$/]);
+            page
+                .getByTestId('workspace-restore-report-left-out')
+                .locator('li .issue'),
+        ).toHaveText([/^The SIMBAD catalog on \S+Skipped$/]);
         await evidence(page, info, 'skipped-query');
     });
 
@@ -4195,16 +4205,16 @@ blend.addSelectedFrame(app.frames[1]);
             await expect(
                 page
                     .getByTestId('workspace-restore-report-left-out')
-                    .locator('li.widget-group'),
+                    .locator('.widget-group'),
             ).toHaveText([
-                /^Widget that showed it now shows the active image:Statistics/,
+                /^Widget that showed it now shows the active imageStatistics/,
             ]);
             await expect(
                 page
                     .getByTestId('workspace-restore-report-changed')
-                    .locator('li.widget-group'),
+                    .locator('.widget-group'),
             ).toHaveText([
-                /^Widget whose region was not restored, now showing the active region:Histogram/,
+                /^Widget whose region was not restored, now showing the active regionHistogram/,
             ]);
             await info.attach('restore-report-widgets', {
                 body: await page
@@ -5954,13 +5964,13 @@ blend.addSelectedFrame(app.frames[1]);
             const item = page
                 .getByTestId('workspace-restore-report-left-out')
                 .locator('li.left-out-item');
-            await expect(item.locator('.issue')).toHaveText([
-                /^SkippedThe moment images of cube\.fits$/,
+            await expect(item.locator(':scope > .issue')).toHaveText([
+                /^The moment images of cube\.fitsSkipped$/,
             ]);
             await expect(
                 item.getByTestId('workspace-restore-report-consequences'),
             ).toContainText(
-                'Widgets that followed it as the active image now show another image:',
+                'Widgets that followed it as the active image now show another image',
             );
             await expect(item.locator('.widget-titles .bp6-tag')).toHaveText([
                 /Profile/,
