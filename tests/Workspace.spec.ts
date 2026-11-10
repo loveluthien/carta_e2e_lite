@@ -6168,6 +6168,119 @@ blend.addSelectedFrame(app.frames[1]);
             ).toBe(false);
         });
 
+        test('Fits an image again for the model image it showed, and restores the fit result and the Image Fitting settings', async ({
+            page,
+        }, info) => {
+            test.setTimeout(180_000);
+            await new PlaywrightDevPage(page).goto();
+            await load(page, 'Gaussian_triple.fits');
+            // Fit three components over the whole image, with the initial values generated.
+            await snippet(
+                page,
+                `const s=app.imageFittingStore; s.setSelectedRegionId(-1); s.setComponents(3); s.setSolverType(0); s.fitImage();`,
+            );
+            await expect
+                .poll(
+                    () =>
+                        page.evaluate(
+                            () => (window as any).app.frames[0].fittingResult,
+                        ),
+                    { timeout: 90_000 },
+                )
+                .toContain('Component #3:');
+            await expect
+                .poll(async () => (await getFrames(page)).length)
+                .toBe(3);
+            const fitted = () =>
+                page.evaluate(() => {
+                    const app = (window as any).app;
+                    const frame = app.frames[0];
+                    const store = app.imageFittingStore;
+                    return {
+                        result: frame.fittingResult,
+                        log: frame.fittingLog,
+                        ellipses: JSON.parse(
+                            JSON.stringify(frame.fittingResultRegionParams),
+                        ),
+                        model: frame.fittingModelImage?.filename,
+                        residual: frame.fittingResidualImage?.filename,
+                        settings: store.toWorkspaceConfig(
+                            undefined,
+                            store.selectedRegionId,
+                        ),
+                    };
+                });
+            const before = await fitted();
+            expect(before.ellipses).toHaveLength(3);
+            // A closed image is not made again.
+            await snippet(
+                page,
+                `app.closeFile(app.frames.find(f => f.filename === ${JSON.stringify(before.residual)}), false);`,
+            );
+            const images = (await getFrames(page)).map(
+                (frame) => frame.filename,
+            );
+            expect(images).toEqual(['Gaussian_triple.fits', before.model]);
+
+            const workspace = await save(page, database);
+            expect(workspace.generatedImages).toEqual([
+                {
+                    request: expect.objectContaining({
+                        type: 'fitting',
+                        sourceImageId: workspace.files[0].id,
+                        regionId: -1,
+                        // The background offset is fixed by default.
+                        fixedParams: [...Array(18).fill(false), true],
+                        solver: 0,
+                    }),
+                    images: [
+                        expect.objectContaining({
+                            name: before.model,
+                            fittingImage: 'model',
+                        }),
+                    ],
+                },
+            ]);
+            // The initial values were generated, so the request saves them as null.
+            expect(workspace.generatedImages[0].request.components[0]).toEqual({
+                center: { x: null, y: null },
+                amp: null,
+                fwhm: { x: null, y: null },
+                pa: null,
+            });
+            expect(workspace.files[0].fitResult).toEqual({
+                result: before.result,
+                log: before.log,
+                ellipses: before.ellipses.map((ellipse: any) => ({
+                    center: ellipse.points[0],
+                    size: ellipse.points[1],
+                    rotation: ellipse.rotation,
+                })),
+            });
+            expect(workspace.imageFitting).toEqual(before.settings);
+
+            await clearSession(page);
+            await openWorkspace(page);
+            await expect
+                .poll(
+                    async () =>
+                        (await getFrames(page)).map((frame) => frame.filename),
+                    { timeout: 90_000 },
+                )
+                .toEqual(images);
+            const after = await fitted();
+            expect(after).toEqual({ ...before, residual: undefined });
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await new PlaywrightDevPage(page).selectMenuItem(
+                'View',
+                'Image Fitting',
+            );
+            await expect(
+                page.getByTestId('image-fitting-result-tab'),
+            ).toContainText('Component #3:');
+            await evidence(page, info, 'image-fitting');
+        });
+
         test('Makes a PV image again along the restored cut, and reports what it cannot make', async ({
             page,
         }) => {
