@@ -1159,6 +1159,32 @@ test.describe('Workspace', () => {
         await evidence(page, info, 'repointed-image');
     });
 
+    test('Puts an image opened from a new file back in its saved place', async ({
+        page,
+    }) => {
+        await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+        const workspace = await save(page, database);
+        workspace.files[0].source.filename = 'workspace-missing.fits';
+        await startRestore(page);
+
+        const item = page
+            .locator('.workspace-restore-dialog')
+            .getByTestId('workspace-recovery-item');
+        await expect(item).toContainText(
+            'Could not open the image workspace-missing.fits',
+        );
+        await item.getByTestId('workspace-recovery-repoint-button').click();
+        await chooseInBrowser(page, 'catalog-image.fits', catalogDirectory);
+        await page.getByTestId('workspace-recovery-continue-button').click();
+        expect(await finishRestore(page)).toBe(0);
+
+        // The first image opens after the second one, and then moves back to the front.
+        expect((await getFrames(page)).map((frame) => frame.filename)).toEqual([
+            'catalog-image.fits',
+            'catalog-image-shifted.fits',
+        ]);
+    });
+
     test('Retries a failed SIMBAD query on the mirror the user chooses', async ({
         page,
     }, info) => {
