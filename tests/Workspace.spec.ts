@@ -1089,9 +1089,7 @@ test.describe('Workspace', () => {
 
         const dialog = page.locator('.workspace-restore-dialog');
         const item = dialog.getByTestId('workspace-recovery-item');
-        await expect(item).toContainText(
-            'The image workspace-missing.fits',
-        );
+        await expect(item).toContainText('The image workspace-missing.fits');
         // The restore dialog hides while the user chooses the file.
         await item.getByTestId('workspace-recovery-repoint-button').click();
         await expect(dialog).toBeHidden();
@@ -1179,9 +1177,7 @@ test.describe('Workspace', () => {
         const item = page
             .locator('.workspace-restore-dialog')
             .getByTestId('workspace-recovery-item');
-        await expect(item).toContainText(
-            'The image workspace-missing.fits',
-        );
+        await expect(item).toContainText('The image workspace-missing.fits');
         await item.getByTestId('workspace-recovery-repoint-button').click();
         await chooseInBrowser(page, 'catalog-image.fits', catalogDirectory);
         await page.getByTestId('workspace-recovery-continue-button').click();
@@ -1222,6 +1218,14 @@ test.describe('Workspace', () => {
         await expect(
             item.getByTestId('workspace-recovery-repoint-button'),
         ).toHaveCount(0);
+        // The mirror shows under Retry once Retry is chosen, and the user can choose another one there.
+        await expect(item.getByTestId('workspace-recovery-mirror')).toHaveCount(
+            0,
+        );
+        await item.getByTestId('workspace-recovery-retry-button').click();
+        await expect(
+            item.getByTestId('workspace-recovery-mirror'),
+        ).toContainText('Retries on');
         const mirror = item.locator('select');
         const other = (
             await mirror
@@ -1233,7 +1237,6 @@ test.describe('Workspace', () => {
                 )
         ).find((url) => url !== '' && !url.includes(hosts[0]))!;
         await mirror.selectOption(other);
-        await item.getByTestId('workspace-recovery-retry-button').click();
         await info.attach('recovery-retry', {
             body: await page.locator('.workspace-restore-dialog').screenshot(),
             contentType: 'image/png',
