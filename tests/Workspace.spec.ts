@@ -4881,6 +4881,89 @@ blend.addSelectedFrame(app.frames[1]);
                 return { count, box };
             }, color);
 
+        test('Restores the spectral matching type, and leaves an image saved unmatched unmatched when the preferences match new images', async ({
+            page,
+        }) => {
+            await new PlaywrightDevPage(page).goto();
+            await load(page, 'HD163296_13CO_2-1_subimage.fits');
+            await load(page, 'HD163296_C18O_2-1_subimage.fits', true);
+            const matching = () =>
+                page.evaluate(() => {
+                    const app = (window as any).app;
+                    return {
+                        type: app.spectralMatchingType,
+                        spectral: app.frames[1].spectralReference?.filename,
+                        spatial: app.frames[1].spatialReference?.filename,
+                        channel: app.frames[1].requiredChannel,
+                    };
+                });
+            await page.evaluate(() => {
+                const app = (window as any).app;
+                app.setSpectralMatchingType('FREQ');
+                app.setSpectralMatchingEnabled(app.frames[1], true);
+                app.frames[0].setChannels(55, 0, true);
+            });
+            await expect
+                .poll(async () => (await matching()).spectral)
+                .toBe('HD163296_13CO_2-1_subimage.fits');
+            const before = await matching();
+            expect(before).toMatchObject({ type: 'FREQ', spatial: undefined });
+
+            const workspace = await save(page, database);
+            expect(workspace.spectralMatchingType).toBe('FREQ');
+
+            const setAutoMatching = (value: number) =>
+                page.evaluate(
+                    (value) =>
+                        (window as any).app.preferenceStore.setPreference(
+                            'autoWCSMatching',
+                            value,
+                        ),
+                    value,
+                );
+            // Match new images in space and spectrum, and match by velocity in the session.
+            await setAutoMatching(3);
+            try {
+                await page.evaluate(() =>
+                    (window as any).app.setSpectralMatchingType('VRAD'),
+                );
+                await openWorkspace(page);
+                await expect.poll(matching).toEqual(before);
+            } finally {
+                await setAutoMatching(0);
+            }
+        });
+
+        test('Puts a generated image back at its place in the image list, between the images that were opened', async ({
+            page,
+        }) => {
+            await new PlaywrightDevPage(page).goto();
+            await load(page, 'cube.fits');
+            await new PlaywrightDevPage(page).fillSnippetInput(
+                `const frame=app.frames[0]; const cut=await frame.regionSet.addRegionAsync(1, [{x:3,y:3},{x:12,y:10}], 0, 'PV cut'); await app.requestPV({fileId: frame.frameInfo.fileId, regionId: cut.regionId, width: 3, reverse: false, keep: false}, frame, false);`,
+            );
+            await expect
+                .poll(async () => (await getFrames(page)).length)
+                .toBe(2);
+            await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+            const order = () =>
+                page.evaluate(() =>
+                    (window as any).app.imageViewConfigStore.imageNames.slice(),
+                );
+            const before = await order();
+            expect(before).toHaveLength(3);
+            expect(before[0]).toBe('cube.fits');
+            expect(before[2]).toBe('HD163296_13CO_2-1_subimage.fits');
+
+            const workspace = await save(page, database);
+            expect(workspace.generatedImages[0].images[0].imageListIndex).toBe(
+                1,
+            );
+
+            await openWorkspace(page);
+            await expect.poll(order, { timeout: 30_000 }).toEqual(before);
+        });
+
         test('Keeps a solid region solid when the preferences give new regions a dash', async ({
             page,
         }) => {
