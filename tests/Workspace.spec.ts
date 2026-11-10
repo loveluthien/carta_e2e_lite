@@ -4881,6 +4881,48 @@ blend.addSelectedFrame(app.frames[1]);
                 return { count, box };
             }, color);
 
+        test('Keeps a solid region solid when the preferences give new regions a dash', async ({
+            page,
+        }) => {
+            await new PlaywrightDevPage(page).goto();
+            await load(page, 'cube.fits');
+            const setDashPreference = (length: number) =>
+                page.evaluate(
+                    (length) =>
+                        (window as any).app.preferenceStore.setPreference(
+                            'regionDashLength',
+                            length,
+                        ),
+                    length,
+                );
+            await setDashPreference(4);
+            try {
+                await new PlaywrightDevPage(page).fillSnippetInput(
+                    'const set=app.frames[0].regionSet; const solid=await set.addRegionAsync(3, [{x: 4, y: 4}, {x: 2, y: 2}]); solid.setDashLength(0); const dashed=await set.addRegionAsync(3, [{x: 10, y: 10}, {x: 2, y: 2}]); dashed.setDashLength(2);',
+                );
+                const dashes = () =>
+                    page.evaluate(() =>
+                        (window as any).app.frames[0].regionSet.regions
+                            // Leave out the cursor, region 0.
+                            .filter((region: any) => region.regionId > 0)
+                            .map((region: any) => region.dashLength),
+                    );
+                await expect.poll(dashes).toEqual([0, 2]);
+
+                const workspace = await save(page, database);
+                expect(
+                    workspace.files[0].regionsSet.regions.map(
+                        (region: any) => region.dashes,
+                    ),
+                ).toEqual([[], [2]]);
+
+                await openWorkspace(page);
+                await expect.poll(dashes).toEqual([0, 2]);
+            } finally {
+                await setDashPreference(0);
+            }
+        });
+
         test('Restores a rest frequency, the beam overlay and hidden or dimmed regions', async ({
             page,
         }, info) => {
