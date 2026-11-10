@@ -4035,6 +4035,8 @@ blend.addSelectedFrame(app.frames[1]);
                 residualVisible: false,
                 xUnit: expect.stringMatching(/^Radio velocity \(km\/s\)/),
                 yUnit: expect.any(String),
+                // Adding the second component selects it, so the settings show it.
+                selectedComponent: 1,
                 result: {
                     yIntercept: expect.any(Number),
                     yInterceptError: expect.anything(),
@@ -4105,14 +4107,14 @@ blend.addSelectedFrame(app.frames[1]);
                 expect(value).toBeCloseTo(fitted.residual[index], 9),
             );
 
-            // The settings panel shows the first component's guesses.
+            // The settings panel shows the guesses of the component that was selected, the second one.
             await page
                 .getByTestId('spectral-profiler-0-header-settings-button')
                 .click();
             await page.getByRole('tab', { name: 'Fitting' }).click();
             await expect(
                 page.getByTestId('profile-fitting-center-input'),
-            ).toHaveValue('5.5');
+            ).toHaveValue('6.5');
             await evidence(page, info, 'spectral-fitting');
         });
 
