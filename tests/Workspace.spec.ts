@@ -1190,7 +1190,7 @@ test.describe('Workspace', () => {
         ]);
     });
 
-    test('Retries a failed SIMBAD query on the mirror the user chooses', async ({
+    test('Retries a failed SIMBAD query on another mirror, or on the mirror the user chooses', async ({
         page,
     }, info) => {
         const hosts: string[] = [];
@@ -1226,7 +1226,12 @@ test.describe('Workspace', () => {
         await expect(
             item.getByTestId('workspace-recovery-mirror'),
         ).toContainText('Retries on');
-        await item.getByTestId('workspace-recovery-mirror-select').click();
+        // The retry is offered on the other mirror first.
+        const mirrorButton = item.getByTestId(
+            'workspace-recovery-mirror-select',
+        );
+        await expect(mirrorButton).not.toContainText(hosts[0]);
+        await mirrorButton.click();
         const options = page.locator('.bp6-select-popover').getByRole('option');
         await expect(options).toHaveCount(2);
         // Wait until the menu has faded in.
@@ -1239,13 +1244,10 @@ test.describe('Workspace', () => {
             body: await page.screenshot(),
             contentType: 'image/png',
         });
-        const other = options.filter({ hasNotText: hosts[0] });
-        const otherHost = (await other.innerText()).trim();
-        await other.click();
+        // The user chooses the mirror that failed, to try it once more.
+        await options.filter({ hasText: hosts[0] }).click();
         await expect(options).toHaveCount(0);
-        await expect(
-            item.getByTestId('workspace-recovery-mirror-select'),
-        ).not.toContainText(hosts[0]);
+        await expect(mirrorButton).toContainText(hosts[0]);
         await info.attach('recovery-retry', {
             body: await page.locator('.workspace-restore-dialog').screenshot(),
             contentType: 'image/png',
@@ -1255,8 +1257,7 @@ test.describe('Workspace', () => {
 
         // The retry asks the chosen mirror, and the catalog is drawn.
         expect(hosts).toHaveLength(2);
-        expect(hosts[1]).toBe(otherHost);
-        expect(hosts[1]).not.toBe(hosts[0]);
+        expect(hosts[1]).toBe(hosts[0]);
         await expect.poll(() => catalogState(page)).toHaveLength(1);
         await expect
             .poll(() => canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]))
@@ -1265,6 +1266,64 @@ test.describe('Workspace', () => {
             page.locator('.workspace-restore-report-dialog'),
         ).toBeHidden();
         await evidence(page, info, 'retried-query');
+    });
+
+    test('Asks again when the retry fails too, on the mirror that failed longest ago', async ({
+        page,
+    }, info) => {
+        const hosts: string[] = [];
+        await page.route('**/sim-tap/sync?**', (route) => {
+            hosts.push(new URL(route.request().url()).host);
+            return route.fulfill({
+                status: 503,
+                body: 'Mirror unavailable',
+                headers: { 'access-control-allow-origin': '*' },
+            });
+        });
+        const workspace = await save(page, database);
+        workspace.catalogs = [simbadCatalog(workspace, 7)];
+        await startRestore(page);
+
+        const item = page.getByTestId('workspace-recovery-item');
+        const mirrorButton = item.getByTestId(
+            'workspace-recovery-mirror-select',
+        );
+        await expect(item).toContainText(/Request to mirror \S+ failed/);
+        expect(hosts).toHaveLength(1);
+        await expect(item).toContainText(
+            `Request to mirror ${hosts[0]} failed`,
+        );
+        await item.getByTestId('workspace-recovery-retry-button').click();
+        await expect(mirrorButton).not.toContainText(hosts[0]);
+        await page.getByTestId('workspace-recovery-continue-button').click();
+
+        // The retry fails on the other mirror. Recovery asks again, with no choice made, and offers the first mirror.
+        await expect.poll(() => hosts.length).toBe(2);
+        expect(hosts[1]).not.toBe(hosts[0]);
+        await expect(item).toContainText(
+            `Request to mirror ${hosts[1]} failed`,
+        );
+        await expect(
+            page.getByTestId('workspace-recovery-continue-button'),
+        ).toHaveClass(/bp6-disabled/);
+        await item.getByTestId('workspace-recovery-retry-button').click();
+        await expect(mirrorButton).toContainText(hosts[0]);
+        await info.attach('recovery-retry-again', {
+            body: await page.locator('.workspace-restore-dialog').screenshot(),
+            contentType: 'image/png',
+        });
+        await page.getByTestId('workspace-recovery-skip-all-button').click();
+        expect(await finishRestore(page)).toBe(0);
+
+        // The report gives the reason of the last attempt.
+        expect(hosts).toHaveLength(2);
+        const leftOut = page.getByTestId('workspace-restore-report-left-out');
+        await expect(leftOut.locator('li .issue')).toHaveText([
+            /^The SIMBAD catalog on \S+Skipped$/,
+        ]);
+        await expect(leftOut.locator('li .item-reason')).toContainText(
+            `Request to mirror ${hosts[1]} failed`,
+        );
     });
 
     test('Cancels the restore from the file browser that Recovery opened', async ({
@@ -1311,9 +1370,11 @@ test.describe('Workspace', () => {
         await startRestore(page);
 
         const step = page.getByTestId('workspace-restore-step');
-        await expect(step).toContainText(
-            'Waiting for the catalog from the SIMBAD query',
-        );
+        // The step names the mirror, and counts down to the time when the query gives up.
+        await expect(step).toContainText(/^Waiting for the mirror simbad\./);
+        await expect(
+            step.getByTestId('workspace-restore-step-countdown'),
+        ).toHaveText(/^Gives up in (60|[1-5]?\d)s$/);
         await info.attach('query-step', {
             body: await page.locator('.workspace-restore-dialog').screenshot(),
             contentType: 'image/png',
