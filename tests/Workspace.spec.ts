@@ -225,8 +225,8 @@ async function widgetState(page: Page) {
 // The end-of-restore report lists what was not restored as saved. It is modal, so close it.
 async function summaryWarning(page: Page, name: string) {
     const report = page.locator('.workspace-restore-report-dialog');
-    await expect(report).toContainText(
-        `Workspace "${name}" was not fully restored`,
+    await expect(report.locator('.bp6-dialog-header')).toContainText(
+        `Workspace restore report${name}`,
     );
     await expect.poll(() => workspaceWarnings(page)).not.toEqual([]);
     await report.getByTestId('workspace-restore-report-close-button').click();
@@ -578,7 +578,8 @@ test.describe('Workspace', () => {
         const item = recovery.getByTestId('workspace-recovery-item');
         await expect(item).toHaveCount(1);
         await expect(item).toContainText(
-            /Could not open the image workspace-missing\.fits: File .*workspace-missing\.fits does not exist/,
+            // The item names the image, and gives the reason on the line below.
+            /^The image workspace-missing\.fitsFile .*workspace-missing\.fits does not exist/,
         );
         await expect(
             page.getByTestId('workspace-recovery-continue-button'),
@@ -1081,7 +1082,7 @@ test.describe('Workspace', () => {
         const dialog = page.locator('.workspace-restore-dialog');
         const item = dialog.getByTestId('workspace-recovery-item');
         await expect(item).toContainText(
-            'Could not open the image workspace-missing.fits',
+            'The image workspace-missing.fits',
         );
         // The restore dialog hides while the user chooses the file.
         await item.getByTestId('workspace-recovery-repoint-button').click();
@@ -1094,7 +1095,7 @@ test.describe('Workspace', () => {
         await expect(dialog).toBeVisible();
         await expect(
             item.getByTestId('workspace-recovery-location'),
-        ).toHaveText(/^Opens .*\/catalogs\/catalog-image\.fits$/);
+        ).toHaveText(/^Opens catalog-image\.fits in .*\/catalogs$/);
         await info.attach('recovery-repoint', {
             body: await dialog.screenshot(),
             contentType: 'image/png',
@@ -1116,7 +1117,7 @@ test.describe('Workspace', () => {
 
         // The report offers to save the new location, and changes only that in the workspace.
         const report = page.locator('.workspace-restore-report-dialog');
-        await expect(report).toContainText('was restored from new locations');
+        await expect(report).toContainText('Opened from new locations');
         await expect(
             report.getByTestId('workspace-restore-report-repointed'),
         ).toContainText(/catalog-image\.fits/);
@@ -1128,7 +1129,7 @@ test.describe('Workspace', () => {
             'workspace-restore-report-write-back-button',
         );
         await writeBack.click();
-        await expect(writeBack).toHaveText('New locations saved');
+        await expect(writeBack).toHaveText('Saved in workspace');
         await expect(writeBack).toHaveAttribute('aria-disabled', 'true');
         expect(database.writes).toBe(writes + 1);
         const written = database.entries.get('roundtrip');
@@ -1171,7 +1172,7 @@ test.describe('Workspace', () => {
             .locator('.workspace-restore-dialog')
             .getByTestId('workspace-recovery-item');
         await expect(item).toContainText(
-            'Could not open the image workspace-missing.fits',
+            'The image workspace-missing.fits',
         );
         await item.getByTestId('workspace-recovery-repoint-button').click();
         await chooseInBrowser(page, 'catalog-image.fits', catalogDirectory);
@@ -1208,7 +1209,7 @@ test.describe('Workspace', () => {
 
         const item = page.getByTestId('workspace-recovery-item');
         await expect(item).toContainText(
-            /Could not load the catalog from the SIMBAD query: Request to mirror \S+ failed/,
+            /^The SIMBAD catalog on \S+Request to mirror \S+ failed/,
         );
         await expect(
             item.getByTestId('workspace-recovery-repoint-button'),
