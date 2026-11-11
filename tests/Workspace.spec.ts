@@ -5068,6 +5068,7 @@ blend.addSelectedFrame(app.frames[1]);
                 app.animatorStore.setFrameRate(8);
                 app.animatorStore.setStep(2);
                 app.animatorStore.setPlayMode(2);
+                app.animatorStore.setAnimationMode(2);
                 first.setAnimationRange([2, 6]);
                 // The Contour dialog shows the second image, without following the active image.
                 app.toggleFrameContourLock();
@@ -5149,6 +5150,7 @@ blend.addSelectedFrame(app.frames[1]);
                             app.animatorStore.frameRate,
                             app.animatorStore.step,
                             app.animatorStore.playMode,
+                            app.animatorStore.animationMode,
                             first.animationChannelRange.slice(),
                         ],
                         contourSource: app.isFrameLockedToContour
@@ -5177,7 +5179,7 @@ blend.addSelectedFrame(app.frames[1]);
                 keep: true,
                 fittingComponent: 1,
                 pv: [5, 2],
-                animator: [8, 2, 2, [2, 6]],
+                animator: [8, 2, 2, 2, [2, 6]],
                 contourSource: 'HD163296_C18O_2-1_subimage.fits',
                 selectedRegions: ['A', 'B'],
                 blendContoursVisible: false,
@@ -5190,7 +5192,12 @@ blend.addSelectedFrame(app.frames[1]);
                 const app = (window as any).app;
                 app.setCursorFrozen(false);
                 app.animatorStore.setFrameRate(5);
+                app.animatorStore.setStep(1);
+                app.animatorStore.setPlayMode(0);
+                app.animatorStore.setAnimationMode(0);
+                app.toggleFrameContourLock();
                 app.dialogStore.hideDialog('region-dialog');
+                app.dialogStore.hideDialog('contour-dialog');
             });
             await openWorkspace(page);
             await expect.poll(state, { timeout: 30_000 }).toEqual({

@@ -583,6 +583,26 @@ export async function settledScreen(page: Page, mask: Locator[] = []) {
     await expect
         .poll(() => page.evaluate(() => (window as any).app.isLoadingWorkspace))
         .toBe(false);
+    // Wait until each image that a view shows has its tiles, its contours and its vector overlay.
+    // Two screenshots in a row can be the same while the backend is still sending them.
+    await expect
+        .poll(
+            () =>
+                page.evaluate(() => {
+                    const app = (window as any).app;
+                    const drawing =
+                        app.imageViewConfigStore.visibleFrames.filter(
+                            (frame: any) =>
+                                (frame.contourProgress >= 0 &&
+                                    frame.contourProgress < 1) ||
+                                (frame.vectorOverlayConfig.isEnabled &&
+                                    frame.vectorOverlayStore.progress < 1),
+                        );
+                    return drawing.length + app.tileService.remainingTiles;
+                }),
+            { timeout: 30_000 },
+        )
+        .toBe(0);
     let previous: Buffer | undefined;
     for (let attempt = 0; attempt < 20; attempt++) {
         const shot = await page.screenshot({ animations: 'disabled', mask });
@@ -592,6 +612,8 @@ export async function settledScreen(page: Page, mask: Locator[] = []) {
     }
     return previous!;
 }
+/** The largest share of pixels that may differ when `expectSameScreen` compares two screenshots. */
+export const MAX_DIFF_RATIO = 0.0008;
 /**
  * Checks that the app looks the same as in the screenshot `before`, which `settledScreen` took
  * before the workspace was saved. A pixel counts as different when one of its color channels
@@ -602,10 +624,22 @@ export async function expectSameScreen(
     page: Page,
     info: TestInfo,
     before: Buffer,
-    { mask = [] as Locator[], threshold = 24, maxDiffRatio = 0.002 } = {},
+    {
+        mask = [] as Locator[],
+        threshold = 24,
+        maxDiffRatio = MAX_DIFF_RATIO,
+    } = {},
 ) {
     let after = await settledScreen(page, mask);
     let result = await compareScreens(page, before, after, threshold);
+    // Attach the first difference when it is too large, so that a mismatch that goes away later
+    // still shows in the report.
+    if (result.ratio > maxDiffRatio) {
+        await info.attach('screen-first-difference', {
+            body: result.diff,
+            contentType: 'image/png',
+        });
+    }
     // The app can still be drawing a late tile, so look again for a while.
     const deadline = Date.now() + 15_000;
     while (result.ratio > maxDiffRatio && Date.now() < deadline) {
@@ -613,6 +647,10 @@ export async function expectSameScreen(
         after = await settledScreen(page, mask);
         result = await compareScreens(page, before, after, threshold);
     }
+    info.annotations.push({
+        type: 'screen-difference',
+        description: `${result.count} pixels, ${result.ratio}`,
+    });
     await info.attach('screen-before-save', {
         body: before,
         contentType: 'image/png',
@@ -632,6 +670,18 @@ export async function expectSameScreen(
         result.ratio,
         `${result.count} pixels differ between the app before the save and after the open`,
     ).toBeLessThanOrEqual(maxDiffRatio);
+}
+/**
+ * Returns the share of pixels that differ between the screenshot `before` and the app now. A pixel
+ * differs when one of its color channels differs by more than `threshold`.
+ */
+export async function screenDifference(
+    page: Page,
+    before: Buffer,
+    { mask = [] as Locator[], threshold = 24 } = {},
+) {
+    const after = await settledScreen(page, mask);
+    return (await compareScreens(page, before, after, threshold)).ratio;
 }
 /** Compares two PNG screenshots in a blank page, so that the app under test is not touched. */
 async function compareScreens(
