@@ -144,10 +144,6 @@ test.describe('Controls and Lifecycle', () => {
     test('Disables generation with no selected moments', async ({ page }) => {
         await open(page);
         await control(page, 'clear-select-button').click();
-        test.fail(
-            true,
-            'Known defect: Generate does not validate an empty selectedMoments list.',
-        );
         await expect(control(page, 'generate-button')).toBeDisabled();
     });
 
