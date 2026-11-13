@@ -157,7 +157,13 @@ export async function openWorkspace(page: Page, name = 'roundtrip') {
         .locator('.filename-cell')
         .getByText(name, { exact: true })
         .click();
-    await dialog.getByRole('button', { name: 'Open', exact: true }).click();
+    // The dialog checks the files and the catalog mirrors first. Its button then names how many items it leaves out.
+    // A mirror test waits up to 10 s for an answer.
+    const openButton = dialog.getByRole('button', {
+        name: /^Open( without \d+ items?)?$/,
+    });
+    await expect(openButton).toBeVisible({ timeout: 15000 });
+    await openButton.click();
     // The dialog closes only when the restore ends, so wait for the restore first.
     const recoveries = await finishRestore(page);
     await expect(dialog).toBeHidden();

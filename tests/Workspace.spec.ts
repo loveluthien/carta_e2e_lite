@@ -937,7 +937,8 @@ test.describe('Workspace', () => {
             );
             expect(resaved.catalogs[0].contentHash).toBeTruthy();
             await openWorkspace(page, 'query-resaved');
-            expect(requests).toBe(2);
+            // The Workspace dialog tests the mirror once before it opens the workspace.
+            expect(requests).toBe(4);
             expect(await workspaceWarnings(page)).toEqual([]);
             await expectSameScreen(page, info, screen);
             await evidence(page, info, service);
@@ -991,7 +992,7 @@ test.describe('Workspace', () => {
                     ? /now has 1 rows instead of 2/
                     : change === 'row content'
                       ? /returned different data/
-                      : /Could not load the catalog/,
+                      : /Left out the SIMBAD catalog on .*: its mirror did not answer when the workspace was opened/,
             );
             expect(await catalogState(page)).toHaveLength(
                 change === 'request failure' ? 0 : 1,
@@ -1087,7 +1088,8 @@ test.describe('Workspace', () => {
         // The next restore asks the mirror again, and both catalogs load when it answers.
         answers = true;
         await openWorkspace(page);
-        expect(requests).toBe(3);
+        // The Workspace dialog tests the mirror once before the restore asks it for the query.
+        expect(requests).toBe(4);
         await expect.poll(() => catalogState(page)).toHaveLength(2);
         await expect
             .poll(() => canvasRgbCount(page, '#catalog-canvas', [0, 163, 150]))
@@ -2279,7 +2281,7 @@ app.updateActiveImageByFrame(first);
             await summaryWarning(page, 'roundtrip');
             const warnings = (await workspaceWarnings(page)).join('\n');
             expect(warnings).toContain(
-                'Could not load the catalog workspace-missing.vot',
+                'Left out the catalog workspace-missing.vot: the file was missing when the workspace was opened',
             );
             expect(warnings).toContain(
                 'workspace-missing.vot is unavailable; it is showing the catalog catalog-pixel.vot instead',
@@ -4705,7 +4707,7 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'image-grid-fallback');
         });
 
-        test('Edits a restored grid through the settings panel and toolbar as the user default', async ({
+        test('Edits a restored grid through the settings panel and toolbar as the user default, and keeps it when a preset layout is applied', async ({
             page,
         }, info) => {
             const workspace = await save(page, database);
@@ -4790,8 +4792,8 @@ blend.addSelectedFrame(app.frames[1]);
             await expect
                 .poll(() => gridState(page))
                 .toEqual({
-                    session: grid(true, 'dynamic', 3, 2),
-                    shown: { mode: 'dynamic', columns: 3, rows: 1 },
+                    session: grid(true, 'fixed', 3, 1),
+                    shown: { mode: 'fixed', columns: 3, rows: 1 },
                     preference: grid(true, 'dynamic', 3, 2),
                 });
             await expect.poll(() => layoutOf(page)).toEqual(row(3, 3));
@@ -5888,7 +5890,7 @@ blend.addSelectedFrame(app.frames[1]);
             return box!.width > box!.height;
         };
 
-        test('Restores how the WCS overlay looks from the layout, and the custom title and labels from the workspace, without changing the preferences', async ({
+        test('Restores how the WCS overlay looks and its custom title and labels from the workspace, without changing the preferences', async ({
             page,
         }, info) => {
             const carta = new PlaywrightDevPage(page);
@@ -5929,9 +5931,13 @@ blend.addSelectedFrame(app.frames[1]);
             );
             await expect.poll(() => gridPixels(page)).toBeGreaterThan(0);
 
-            // Opening another image keeps what the session set, instead of the preferences.
+            // Opening another image resets the settings that follow the preferences, as in CARTA 6.
             await load(page, 'matching-cube.fits', true);
             await activate(page, 'cube.fits');
+            // Turn the grid on again, so that the workspace saves it.
+            await page.evaluate(() =>
+                (window as any).app.overlaySettings.grid.setVisible(true),
+            );
             const saved = await overlayState(page);
             expect(saved.look).toMatchObject({
                 global: { system: 'FK5' },
@@ -5969,7 +5975,7 @@ blend.addSelectedFrame(app.frames[1]);
 
             // Move the session away from what the workspace saved.
             await carta.fillSnippetInput(
-                'app.overlaySettings.applyConfig(null); app.overlaySettings.applyTextConfig(); app.frames[0].setTitleCustomText("cube.fits");',
+                'app.overlaySettings.applyConfig({}); app.overlaySettings.grid.setVisible(false); app.overlaySettings.applyTextConfig(); app.frames[0].setTitleCustomText("cube.fits");',
             );
             await expect.poll(() => gridPixels(page)).toBe(0);
 
@@ -5983,7 +5989,7 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'wcs-overlay');
         });
 
-        test('Shows automatic coordinates when the layout saved image coordinates for images that are matched spatially, and says so', async ({
+        test('Restores image coordinates for images that are matched spatially in image coordinates, without a warning', async ({
             page,
         }, info) => {
             await load(page, 'cube.fits');
@@ -6005,7 +6011,6 @@ blend.addSelectedFrame(app.frames[1]);
                 );
             await expect.poll(matchedTo).toBe('cube.fits');
 
-            const screen = await settledScreen(page);
             const workspace = await save(page, database);
             // The settings refuse image coordinates while the images are matched, so write them into the saved layout.
             imageViews(
@@ -6019,22 +6024,13 @@ blend.addSelectedFrame(app.frames[1]);
                         () => (window as any).app.overlaySettings.global.system,
                     ),
                 )
-                .toBe('AUTO');
+                .toBe('CARTESIAN');
             expect(await matchedTo()).toBe('cube.fits');
-            expect(await workspaceWarnings(page)).toEqual([
-                expect.stringContaining(
-                    'Showed the WCS overlay in automatic coordinates instead of image coordinates, because the images are matched spatially',
-                ),
-            ]);
-            // The coordinates shown are the ones the session had, so close the report and compare.
-            await page
-                .getByTestId('workspace-restore-report-close-button')
-                .click();
-            await expectSameScreen(page, info, screen);
+            expect(await workspaceWarnings(page)).toEqual([]);
             await evidence(page, info, 'wcs-overlay-image-coordinates');
         });
 
-        test('Leaves the settings that follow the preferences out of a saved layout, so that they still follow the preferences after the layout is applied', async ({
+        test('Leaves the WCS overlay out of a saved layout, and leaves the overlay alone when the layout is applied', async ({
             page,
         }, info) => {
             // Answer the layout save in the browser, so that no layout reaches the shared backend.
@@ -6056,12 +6052,10 @@ blend.addSelectedFrame(app.frames[1]);
             await table.getByPlaceholder('New layout name').fill('Overlay E2E');
             await table.getByRole('button', { name: 'Save' }).click();
             await expect.poll(() => savedLayouts.length).toBe(1);
-            const wcsOverlay = imageViews(savedLayouts[0].layout)[0]
-                .widgetSettings.wcsOverlay;
-            expect(wcsOverlay.title.isVisible).toBe(true);
-            expect(wcsOverlay.global).not.toHaveProperty('color');
-            expect(wcsOverlay.grid).not.toHaveProperty('isVisible');
-            expect(wcsOverlay.labels).not.toHaveProperty('isVisible');
+            expect(
+                imageViews(savedLayouts[0].layout)[0].widgetSettings
+                    ?.wcsOverlay,
+            ).toBeUndefined();
             await page.keyboard.press('Escape');
             await page.keyboard.press('Escape');
             await expect(table).toBeHidden();
@@ -6080,36 +6074,28 @@ blend.addSelectedFrame(app.frames[1]);
                 preferences.setPreference('astGridVisible', true);
                 preferences.setPreference('astColor', '#00ffff');
             });
+            // v6: a preference change does not reach the open session.
             await expect
                 .poll(overlay)
-                .toEqual({ title: true, grid: true, color: '#00ffff' });
-            // The overlay is drawn in the color of the preference.
-            await expect
-                .poll(() =>
-                    canvasRgbCount(page, '#overlay-canvas', [0, 255, 255], 3),
-                )
-                .toBeGreaterThan(0);
-
+                .toEqual({ title: true, grid: false, color: 'auto-blue' });
             await page.evaluate(() => {
                 const app = (window as any).app;
                 app.overlaySettings.title.setVisible(false);
                 app.layoutStore.applyLayout('Overlay E2E');
             });
+            // A regular layout leaves the overlay alone.
             await expect
                 .poll(overlay)
-                .toEqual({ title: true, grid: true, color: '#00ffff' });
-            // The grid still follows the preference after the layout is applied.
-            await page.evaluate(() =>
-                (window as any).app.preferenceStore.setPreference(
-                    'astGridVisible',
-                    false,
-                ),
-            );
-            await expect.poll(overlay).toMatchObject({ grid: false });
+                .toEqual({ title: false, grid: false, color: 'auto-blue' });
+            // v6: the preferences reach the overlay when an image opens.
+            await load(page, 'matching-cube.fits', true);
+            await expect
+                .poll(overlay)
+                .toEqual({ title: false, grid: true, color: '#00ffff' });
             await evidence(page, info, 'wcs-overlay-saved-layout');
         });
 
-        test('Returns the WCS overlay to its defaults and the preferences when a preset layout is applied', async ({
+        test('Leaves the WCS overlay alone when a preset layout is applied', async ({
             page,
         }) => {
             await load(page, 'cube.fits');
@@ -6130,12 +6116,12 @@ blend.addSelectedFrame(app.frames[1]);
                         };
                     }),
                 )
-                // A layout leaves the custom texts and their switches to the workspace.
-                .toEqual({ title: false, grid: false, customLabels: true });
+                // A preset layout leaves the overlay, the custom texts and their switches alone.
+                .toEqual({ title: true, grid: true, customLabels: true });
             expect(overlayWrites()).toEqual([]);
         });
 
-        test('Restores the colorbar from the layout, and the custom colorbar label of each image from the workspace', async ({
+        test('Restores the colorbar and the custom colorbar label of each image from the workspace', async ({
             page,
         }, info) => {
             const carta = new PlaywrightDevPage(page);
@@ -6177,7 +6163,7 @@ blend.addSelectedFrame(app.frames[1]);
             );
 
             await carta.fillSnippetInput(
-                'app.overlaySettings.applyConfig(null); app.overlaySettings.applyTextConfig(); app.frames[0].setColorbarLabelCustomText(app.frames[0].defaultColorbarLabelText);',
+                'app.overlaySettings.applyConfig({}); app.overlaySettings.colorbar.setPosition("right"); app.overlaySettings.colorbar.setWidth(15); app.overlaySettings.colorbar.setLabelVisible(false); app.overlaySettings.applyTextConfig(); app.frames[0].setColorbarLabelCustomText(app.frames[0].defaultColorbarLabelText);',
             );
             await expect.poll(() => isColorbarAcross(page)).toBe(false);
 
