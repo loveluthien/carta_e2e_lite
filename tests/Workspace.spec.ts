@@ -1370,6 +1370,195 @@ app.updateActiveImageByFrame(first);
         await evidence(page, info, 'animator-step');
     });
 
+    test('Restores the Contour and Vector Overlay settings that are not applied, and keeps both overlays off', async ({
+        page,
+    }, info) => {
+        await load(page, 'iquv.fits', false);
+        const overlays = () =>
+            page.evaluate(() => {
+                const frame = (window as any).app.activeFrame;
+                return {
+                    contour: frame.contourConfig.isEnabled,
+                    contourThickness: frame.contourConfig.thickness,
+                    vector: frame.vectorOverlayConfig.isEnabled,
+                    vectorThickness: frame.vectorOverlayConfig.thickness,
+                };
+            });
+
+        // Generate seven levels and change the styling of the contours without applying them.
+        const contourDialog = page.getByTestId('contour-dialog');
+        await page.getByTestId('contour-dialog-button').click();
+        await expect(contourDialog).toBeVisible();
+        const numLevels = contourDialog
+            .getByText('N', { exact: true })
+            .locator('..')
+            .getByRole('spinbutton');
+        await numLevels.click();
+        await numLevels.press('ControlOrMeta+A');
+        await numLevels.pressSequentially('7');
+        await numLevels.press('Tab');
+        await contourDialog.getByRole('button', { name: 'Generate' }).click();
+        const levelTags = contourDialog
+            .getByTestId('contour-config-level-input-form')
+            .locator('.bp6-tag');
+        await expect(levelTags).toHaveCount(7);
+        const levels = await levelTags.allTextContents();
+        await contourDialog
+            .getByTestId('contour-dailog-styling-tab-title')
+            .click();
+        const contourThickness = contourDialog
+            .getByRole('tabpanel', { name: 'Styling' })
+            .getByTestId('contour-thickness-input');
+        await contourThickness.fill('3');
+        await contourThickness.press('Tab');
+        await contourDialog
+            .getByTestId('contour-dailog-level-tab-title')
+            .click();
+
+        // Change the vector overlay settings and its styling without applying them.
+        const vectorDialog = page.getByTestId('vector-dialog');
+        await page.getByTestId('vector-dialog-button').click();
+        await expect(vectorDialog).toBeVisible();
+        const averaging = vectorDialog.getByTestId(
+            'vector-field-averaging-width-input',
+        );
+        await averaging.fill('8');
+        await averaging.press('Enter');
+        await vectorDialog
+            .getByTestId('vector-field-debiasing-toggle')
+            .click({ force: true });
+        await vectorDialog.getByTestId('vector-field-styling-tab').click();
+        const vectorThickness = vectorDialog.getByTestId(
+            'vector-field-line-input',
+        );
+        await vectorThickness.fill('3');
+        await vectorThickness.press('Enter');
+        await expect.poll(overlays).toEqual({
+            contour: false,
+            contourThickness: 3,
+            vector: false,
+            vectorThickness: 3,
+        });
+
+        const workspace = await save(page, database);
+        expect(workspace.dialogSettings.contour).toMatchObject({
+            levels: levels.map(Number).map(() => expect.any(Number)),
+            generator: { numLevels: 7 },
+        });
+        expect(workspace.dialogSettings.vectorOverlay).toMatchObject({
+            pixelAveraging: 8,
+            debiasing: true,
+        });
+        expect(workspace.files[0].unappliedContourConfig.thickness).toBe(3);
+        expect(workspace.files[0].unappliedVectorOverlayConfig.thickness).toBe(
+            3,
+        );
+        // A workspace that has the settings as applied would show the overlays.
+        expect(workspace.files[0].contourConfig).toBeUndefined();
+        expect(workspace.files[0].vectorOverlayConfig).toBeUndefined();
+
+        // Close the dialogs and replace the image, which puts the dialogs back to their defaults.
+        await page.getByTestId('contour-dialog-header-close-button').click();
+        await page.getByTestId('vector-dialog-header-close-button').click();
+        await load(page, 'catalog-image.fits', false, catalogFolder);
+        await openWorkspace(page);
+
+        await expect(contourDialog).toBeVisible();
+        await expect(levelTags).toHaveText(levels);
+        await expect(numLevels).toHaveValue('7');
+        await expect(vectorDialog).toBeVisible();
+        await expect(vectorThickness).toHaveValue('3');
+        await vectorDialog
+            .getByTestId('vector-field-configuration-tab')
+            .click();
+        await expect(averaging).toHaveValue('8');
+        await expect(
+            vectorDialog.getByTestId('vector-field-debiasing-toggle'),
+        ).toBeChecked();
+        await expect.poll(overlays).toEqual({
+            contour: false,
+            contourThickness: 3,
+            vector: false,
+            vectorThickness: 3,
+        });
+        await expect
+            .poll(() =>
+                page.evaluate(
+                    () => (window as any).app.activeFrame.contourStores.size,
+                ),
+            )
+            .toBe(0);
+
+        // The restored levels can be applied as they are.
+        await contourDialog.getByTestId('contour-config-apply-button').click();
+        await expect
+            .poll(() =>
+                page.evaluate(() => {
+                    const frame = (window as any).app.activeFrame;
+                    return [
+                        frame.contourConfig.isEnabled,
+                        frame.contourConfig.levels.length,
+                    ];
+                }),
+            )
+            .toEqual([true, 7]);
+        await evidence(page, info, 'unapplied-dialog-settings');
+    });
+
+    test('Restores where an analysis dialog was and the tab that it showed', async ({
+        page,
+    }, info) => {
+        const contourDialog = page.getByTestId('contour-dialog');
+        await page.getByTestId('contour-dialog-button').click();
+        await expect(contourDialog).toBeVisible();
+        const header = contourDialog.locator('.bp6-dialog-header');
+        // Wait for the opening transition to end. The dialog grows to its size during it.
+        await expect(
+            page.locator('.bp6-overlay-content').filter({ has: contourDialog }),
+        ).toHaveClass(/(appear|enter)-done/);
+        const before = (await contourDialog.boundingBox())!;
+        const start = (await header.boundingBox())!;
+        await page.mouse.move(start.x + 100, start.y + start.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(start.x + 250, start.y + start.height / 2 + 80, {
+            steps: 10,
+        });
+        await page.mouse.up();
+        const moved = (await contourDialog.boundingBox())!;
+        expect(moved.x - before.x).toBeCloseTo(150, -1);
+        expect(moved.y - before.y).toBeCloseTo(80, -1);
+        const styling = contourDialog.getByTestId(
+            'contour-dailog-styling-tab-title',
+        );
+        await styling.click();
+        await expect(styling).toHaveAttribute('aria-selected', 'true');
+
+        const workspace = await save(page, database);
+        expect(workspace.openDialogs).toContain('contour-dialog');
+        expect(workspace.dialogs['contour-dialog']).toMatchObject({
+            tab: 'Styling',
+            x: expect.any(Number),
+            y: expect.any(Number),
+        });
+
+        // Close the dialog, so that it opens again in the middle on its first tab.
+        await page.getByTestId('contour-dialog-header-close-button').click();
+        await expect(contourDialog).toBeHidden();
+        await openWorkspace(page);
+
+        await expect(contourDialog).toBeVisible();
+        await expect(styling).toHaveAttribute('aria-selected', 'true');
+        await expect(
+            page.locator('.bp6-overlay-content').filter({ has: contourDialog }),
+        ).toHaveClass(/(appear|enter)-done/);
+        const restored = (await contourDialog.boundingBox())!;
+        expect(Math.abs(restored.x - moved.x)).toBeLessThanOrEqual(2);
+        expect(Math.abs(restored.y - moved.y)).toBeLessThanOrEqual(2);
+        expect(Math.abs(restored.width - moved.width)).toBeLessThanOrEqual(2);
+        expect(Math.abs(restored.height - moved.height)).toBeLessThanOrEqual(2);
+        await evidence(page, info, 'dialog-place-and-tab');
+    });
+
     test.describe('Restore edge cases', () => {
         test('Drops a catalog that cannot be restored and saves the fallback widgets', async ({
             page,
