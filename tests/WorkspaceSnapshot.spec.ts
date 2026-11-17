@@ -1,7 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { load, PlaywrightDevPage } from '../utilities';
+import {
+    load,
+    PlaywrightDevPage,
+    previewButton,
+    previewCloseBtn,
+    previewWidget,
+    pvCutDropdown,
+} from '../utilities';
 import {
     BackendGate,
     catalog,
@@ -13,6 +20,7 @@ import {
     save,
     start,
     WorkspaceDatabase,
+    workspaceDialog,
     workspaceWarnings,
 } from './helpers/workspace';
 
@@ -52,7 +60,7 @@ function onApp<T, A = undefined>(
 test.describe('Workspace snapshot of widgets', () => {
     useWorkspace();
 
-    test('Saves the spectral range of the PV generator with its image after a PV image is made', async ({
+    test('Keeps the spectral range of the PV generator on its image after a PV image is made', async ({
         page,
     }) => {
         await load(page, 'HD163296_13CO_2-1_subimage.fits');
@@ -107,6 +115,15 @@ test.describe('Workspace snapshot of widgets', () => {
         );
         expect(saved.channelRange).toEqual([chosen.min, chosen.max]);
         expect(saved.channelRangeImageId).toBe(workspace.files[0].id);
+
+        await onApp(page, (app) => {
+            const pv = [...app.widgetsStore.pvGeneratorWidgets.values()][0];
+            const bounds = app.frames[0].channelValueBounds;
+            pv.setSpectralRange({ min: bounds.min, max: bounds.max });
+        });
+        expect(await range()).not.toEqual(chosen);
+        await openWorkspace(page);
+        await expect.poll(range).toEqual(chosen);
     });
 
     test('Queries the spectral lines again, and restores the column widths, filter, sorting and selected lines', async ({
@@ -832,5 +849,282 @@ test.describe('Workspace snapshot of the image toolbar and online queries', () =
         ).toContain('catalogs');
         expect(await folder()).toBe(before);
         expect(preferences.writes).toEqual([]);
+    });
+});
+
+test.describe('Workspace snapshot of generated images, panels and settings', () => {
+    useWorkspace();
+
+    /** Opens the PV Generator on a line region of a cube, and starts the PV preview. */
+    async function startPvPreview(page: Page) {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits');
+        await page.getByTestId('line-region-shortcut-button').click();
+        await page.locator('.region-stage > .konvajs-content > canvas').click({
+            position: { x: 359, y: 242 },
+        });
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'Widgets',
+            'PV Generator',
+        );
+        await pvCutDropdown(page).selectOption({ label: 'Region 1' });
+        await previewButton(page).click();
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+    }
+    const previewColormap = (page: Page) =>
+        onApp(
+            page,
+            (app) =>
+                [...app.widgetsStore.pvGeneratorWidgets.values()][0]
+                    ?.previewFrame?.renderConfig.colorMap ?? null,
+        );
+
+    test('Makes the PV preview again with its render settings', async ({
+        page,
+    }) => {
+        test.setTimeout(120_000);
+        await startPvPreview(page);
+        await onApp(page, (app) =>
+            [
+                ...app.widgetsStore.pvGeneratorWidgets.values(),
+            ][0].previewFrame.renderConfig.setColorMap('viridis'),
+        );
+        expect(await previewColormap(page)).toBe('viridis');
+        const workspace = await save(page, database);
+        const saved: any = Object.values(workspace.plotWidgets).find(
+            (config: any) => config.type === 'pv-generator',
+        );
+        expect(saved.preview).toMatchObject({
+            renderConfig: expect.objectContaining({ colorMap: 'viridis' }),
+            cubeSize: expect.any(Number),
+        });
+
+        await previewCloseBtn(page).click();
+        await expect(previewWidget(page)).toBeHidden();
+        await openWorkspace(page);
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        await expect.poll(() => previewColormap(page)).toBe('viridis');
+        expect(await workspaceWarnings(page)).toEqual([]);
+    });
+
+    test('Warns before opening a workspace whose PV preview is larger than the PV preview cube size limit', async ({
+        page,
+    }) => {
+        test.setTimeout(120_000);
+        await startPvPreview(page);
+        const workspace = await save(page, database);
+        const pvOf = (saved: any): any =>
+            Object.values(saved.plotWidgets).find(
+                (config: any) => config.type === 'pv-generator',
+            );
+        // The preview of the small test cube is far below the limit, so make the saved one larger.
+        expect(pvOf(workspace).preview.cubeSize).toBeLessThan(1);
+        pvOf(database.copy('roundtrip', 'large')).preview.cubeSize = 2.5;
+        const limit = await onApp(
+            page,
+            (app) => app.preferenceStore.pvPreviewCubeSizeLimit,
+        );
+        expect(limit).toBeLessThan(2.5);
+
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'File',
+            'Open Workspace',
+        );
+        const dialog = workspaceDialog(page);
+        const warnings = dialog.getByTestId('workspace-info-warnings');
+        await dialog
+            .locator('.filename-cell')
+            .getByText('roundtrip', { exact: true })
+            .click();
+        await expect(
+            dialog.getByRole('button', {
+                name: /^Open( without \d+ items?)?$/,
+            }),
+        ).toBeEnabled({ timeout: 15_000 });
+        await expect(warnings).toHaveCount(0);
+        await dialog
+            .locator('.filename-cell')
+            .getByText('large', { exact: true })
+            .click();
+        await expect(warnings).toHaveText(
+            `A PV preview needs about 2.5 GB, more than the PV preview cube size limit of ${limit} GB. Raise the limit in Preferences > Performance to show the preview.`,
+            { timeout: 15_000 },
+        );
+        await page.keyboard.press('Escape');
+    });
+
+    test('Restores the auto spatial matching switch of the moment generator', async ({
+        page,
+    }) => {
+        const matching = () => onApp(page, (app) => app.shouldMatchMoment);
+        await onApp(page, (app) => app.toggleMomentToMatch());
+        expect(await matching()).toBe(false);
+        const workspace = await save(page, database);
+        expect(workspace.momentAutoMatching).toBe(false);
+
+        await onApp(page, (app) => app.toggleMomentToMatch());
+        expect(await matching()).toBe(true);
+        await openWorkspace(page);
+        expect(await matching()).toBe(false);
+    });
+
+    test('Restores the component and the coordinates that the Image Fitting dialog shows', async ({
+        page,
+    }) => {
+        await onApp(page, (app) => {
+            const fitting = app.imageFittingStore;
+            // The coordinate choice shows only without automatic initial values.
+            fitting.setIsAutoInitVal(false);
+            fitting.setComponents(2);
+            fitting.setSelectedComponentIndex(1);
+            fitting.setCoordinate('World');
+            app.dialogStore.showDialog('fitting-dialog');
+        });
+        const state = () =>
+            onApp(page, (app) => [
+                app.imageFittingStore.selectedComponentIndex,
+                app.imageFittingStore.coordinate,
+            ]);
+        expect(await state()).toEqual([1, 'World']);
+        const dialog = page.getByTestId('fitting-dialog');
+        await expect(
+            dialog.getByRole('radio', { name: 'World', exact: true }),
+        ).toBeChecked();
+        const workspace = await save(page, database);
+        expect(workspace.imageFitting).toMatchObject({
+            selectedComponent: 1,
+            coordinate: 'World',
+        });
+
+        await onApp(page, (app) => {
+            app.imageFittingStore.setSelectedComponentIndex(0);
+            app.imageFittingStore.setCoordinate('Image');
+        });
+        await openWorkspace(page);
+        expect(await state()).toEqual([1, 'World']);
+        await expect(
+            dialog.getByRole('radio', { name: 'World', exact: true }),
+        ).toBeChecked();
+    });
+
+    test('Restores the tabs of the Image View and Image List settings panels, the rest frequency image and the Image List column widths', async ({
+        page,
+    }) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+        await onApp(page, (app) => {
+            if (!app.widgetsStore.layerListWidgets.size)
+                app.widgetsStore.createFloatingWidgetOfType('layer-list');
+            const list = [...app.widgetsStore.layerListWidgets.values()][0];
+            list.setSettingsTabId(1);
+            list.setSelectedFrameIndex(1);
+            list.setColumnWidth(0, 210);
+            app.imageViewConfigStore.setSettingsTab('Numbers');
+            app.imageViewConfigStore.setPanAndZoomCoordinate('Image');
+        });
+        const state = () =>
+            onApp(page, (app) => {
+                const list = [...app.widgetsStore.layerListWidgets.values()][0];
+                return {
+                    listTab: list.settingsTabId,
+                    restFrequencyImage: list.selectedFrameIndex,
+                    widths: [...list.columnWidths],
+                    viewTab: app.imageViewConfigStore.settingsTab,
+                    panAndZoom: app.imageViewConfigStore.panAndZoomCoordinate,
+                };
+            });
+        const before = await state();
+        expect(before).toMatchObject({
+            listTab: 1,
+            restFrequencyImage: 1,
+            viewTab: 'Numbers',
+            panAndZoom: 'Image',
+        });
+        expect(before.widths[0]).toBe(210);
+        await save(page, database);
+
+        await onApp(page, (app) => {
+            const list = [...app.widgetsStore.layerListWidgets.values()][0];
+            list.setSettingsTabId(0);
+            list.setSelectedFrameIndex(0);
+            list.setColumnWidth(0, 132);
+            app.imageViewConfigStore.setSettingsTab('Pan and Zoom');
+            app.imageViewConfigStore.setPanAndZoomCoordinate('World');
+        });
+        expect(await state()).not.toEqual(before);
+        await openWorkspace(page);
+        expect(await state()).toEqual(before);
+    });
+
+    test('Keeps the number formats of the WCS overlay when the WCS type preference of the opener gives other formats', async ({
+        page,
+    }) => {
+        const formats = () =>
+            onApp(page, (app) => [
+                app.overlaySettings.numbers.formatTypeX,
+                app.overlaySettings.numbers.formatTypeY,
+            ]);
+        const saved = await formats();
+        await save(page, database);
+
+        const preferences = new PreferenceLog();
+        await preferences.install(page);
+        await onApp(page, (app) =>
+            app.preferenceStore.setPreference('wcsType', 'degrees'),
+        );
+        // An image that opens takes the formats of the WCS type preference.
+        await load(page, 'catalog-image.fits', false, catalogFolder);
+        const opener = await formats();
+        expect(opener).not.toEqual(saved);
+        await openWorkspace(page);
+        expect(await formats()).toEqual(saved);
+        expect(await onApp(page, (app) => app.preferenceStore.wcsType)).toBe(
+            'degrees',
+        );
+    });
+
+    test('Refuses to save a workspace while a moment, PV or fitting image is being made', async ({
+        page,
+    }) => {
+        const trySave = async () => {
+            await new PlaywrightDevPage(page).selectMenuItem(
+                'File',
+                'Save Workspace',
+            );
+            const dialog = workspaceDialog(page);
+            await dialog
+                .getByPlaceholder('Enter workspace name')
+                .fill('refused');
+            await dialog
+                .getByRole('button', { name: 'Save', exact: true })
+                .click();
+            const alert = page.getByRole('alertdialog');
+            await expect(alert).toContainText(
+                'Cannot save workspace while a moment, PV or fitting image is still being made. Please wait for it to finish.',
+            );
+            await alert
+                .getByRole('button', { name: 'OK', exact: true })
+                .click();
+            expect(database.entries.has('refused')).toBe(false);
+            await page.keyboard.press('Escape');
+        };
+        for (const job of ['moments', 'pv', 'fitting'] as const) {
+            await onApp(
+                page,
+                (app, job) => {
+                    if (job === 'moments')
+                        app.activeFrame.setIsRequestingMoments(true);
+                    if (job === 'pv') app.activeFrame.setIsRequestingPV(true);
+                    if (job === 'fitting')
+                        app.imageFittingStore.setIsFitting(true);
+                },
+                job,
+            );
+            await trySave();
+            await onApp(page, (app) => {
+                app.activeFrame.setIsRequestingMoments(false);
+                app.activeFrame.setIsRequestingPV(false);
+                app.imageFittingStore.setIsFitting(false);
+            });
+        }
+        await save(page, database, 'refused');
     });
 });
