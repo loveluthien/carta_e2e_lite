@@ -2285,6 +2285,80 @@ app.updateActiveImageByFrame(first);
         await evidence(page, info, 'open-with-enter');
     });
 
+    test('Shows an open analysis dialog in the workspace thumbnail, and leaves out other dialogs', async ({
+        page,
+    }, info) => {
+        // Returns the share of pixels in a rectangle of the window that differ between two thumbnails.
+        const changedShare = (
+            first: string,
+            second: string,
+            box: { x: number; y: number; width: number; height: number },
+        ) =>
+            page.evaluate(
+                async ({ first, second, box }) => {
+                    const pixelsOf = async (url: string) => {
+                        const image = new Image();
+                        image.src = url;
+                        await image.decode();
+                        const canvas = document.createElement('canvas');
+                        canvas.width = image.width;
+                        canvas.height = image.height;
+                        const context = canvas.getContext('2d')!;
+                        context.drawImage(image, 0, 0);
+                        const scale = image.width / window.innerWidth;
+                        return context.getImageData(
+                            Math.round(box.x * scale),
+                            Math.round(box.y * scale),
+                            Math.round(box.width * scale),
+                            Math.round(box.height * scale),
+                        ).data;
+                    };
+                    const a = await pixelsOf(first);
+                    const b = await pixelsOf(second);
+                    let changed = 0;
+                    for (let i = 0; i < a.length; i += 4) {
+                        const difference =
+                            Math.abs(a[i] - b[i]) +
+                            Math.abs(a[i + 1] - b[i + 1]) +
+                            Math.abs(a[i + 2] - b[i + 2]);
+                        if (difference > 30) changed++;
+                    }
+                    return changed / (a.length / 4);
+                },
+                { first, second, box },
+            );
+        const wholeWindow = { x: 0, y: 0, width: 1920, height: 1080 };
+
+        const plain = (await save(page, database, 'no-dialog')).thumbnail;
+        expect(plain).toMatch(/^data:image\//);
+
+        const contourDialog = page.getByTestId('contour-dialog');
+        await page.getByTestId('contour-dialog-button').click();
+        await expect(
+            page.locator('.bp6-overlay-content').filter({ has: contourDialog }),
+        ).toHaveClass(/(appear|enter)-done/);
+        const box = (await contourDialog.boundingBox())!;
+        const withContour = (await save(page, database, 'contour-dialog'))
+            .thumbnail;
+        // Most of the dialog area changes when the thumbnail shows the dialog.
+        expect(await changedShare(plain, withContour, box)).toBeGreaterThan(
+            0.5,
+        );
+        await page.getByTestId('contour-dialog-header-close-button').click();
+        await expect(contourDialog).toBeHidden();
+
+        // The preferences dialog is not an analysis dialog, so the thumbnail leaves it out.
+        await new PlaywrightDevPage(page).selectMenuItem('File', 'Preferences');
+        const preferences = page.locator('.preference-dialog');
+        await expect(preferences).toBeVisible();
+        const withPreferences = (await save(page, database, 'preferences'))
+            .thumbnail;
+        expect(
+            await changedShare(plain, withPreferences, wholeWindow),
+        ).toBeLessThan(0.01);
+        await evidence(page, info, 'thumbnail-dialogs');
+    });
+
     test.describe('Restore edge cases', () => {
         test('Drops a catalog that cannot be restored and saves the fallback widgets', async ({
             page,
