@@ -4633,9 +4633,11 @@ blend.addSelectedFrame(app.frames[1]);
         };
         // The grid an image view saved, without the WCS overlay that it saves next to the grid.
         const gridOf = (view: any) => {
-            const { wcsOverlay, ...saved } = view.widgetSettings;
-            expect(wcsOverlay).toBeDefined();
-            return saved;
+            // The layout copy also keeps the WCS overlay and the tab of the settings panel.
+            const { multiPanelEnabled, panelMode, panelColumns, panelRows } =
+                view.widgetSettings;
+            expect(view.widgetSettings.wcsOverlay).toBeDefined();
+            return { multiPanelEnabled, panelMode, panelColumns, panelRows };
         };
         const row = (count: number, columns: number) => ({
             ids: ['0-0', '1-0', '2-0'].slice(0, count),
