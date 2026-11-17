@@ -878,17 +878,41 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
                     ?.previewFrame?.renderConfig.colorMap ?? null,
         );
 
-    test('Makes the PV preview again with its render settings', async ({
+    test('Makes the PV preview again with its render settings and the place of its viewer, and keeps the image in front', async ({
         page,
     }) => {
         test.setTimeout(120_000);
         await startPvPreview(page);
-        await onApp(page, (app) =>
+        const viewer = () =>
+            onApp(page, (app) => {
+                const config = app.widgetsStore.floatingWidgets.find(
+                    (widget: any) => widget.type === 'pv-preview',
+                );
+                return config
+                    ? [
+                          config.defaultX,
+                          config.defaultY,
+                          config.defaultWidth,
+                          config.defaultHeight,
+                      ]
+                    : null;
+            });
+        await onApp(page, (app) => {
             [
                 ...app.widgetsStore.pvGeneratorWidgets.values(),
-            ][0].previewFrame.renderConfig.setColorMap('viridis'),
-        );
+            ][0].previewFrame.renderConfig.setColorMap('viridis');
+            const config = app.widgetsStore.floatingWidgets.find(
+                (widget: any) => widget.type === 'pv-preview',
+            );
+            config.setDefaultPosition(120, 140);
+            config.setDefaultSize(420, 360);
+            // Starting the preview put it in front. Put the cube back in front.
+            app.updateActiveImageByFrame(app.frames[0]);
+        });
         expect(await previewColormap(page)).toBe('viridis');
+        expect(await viewer()).toEqual([120, 140, 420, 360]);
+        const front = () => onApp(page, (app) => app.activeFrame.filename);
+        expect(await front()).toBe('HD163296_13CO_2-1_subimage.fits');
         const workspace = await save(page, database);
         const saved: any = Object.values(workspace.plotWidgets).find(
             (config: any) => config.type === 'pv-generator',
@@ -896,14 +920,95 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
         expect(saved.preview).toMatchObject({
             renderConfig: expect.objectContaining({ colorMap: 'viridis' }),
             cubeSize: expect.any(Number),
+            panel: { x: 120, y: 140, width: 420, height: 360 },
         });
 
         await previewCloseBtn(page).click();
         await expect(previewWidget(page)).toBeHidden();
         await openWorkspace(page);
-        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        await expect(previewWidget(page)).toHaveCount(1, { timeout: 30_000 });
+        await expect(previewWidget(page)).toBeVisible();
         await expect.poll(() => previewColormap(page)).toBe('viridis');
+        expect(await viewer()).toEqual([120, 140, 420, 360]);
+        expect(await front()).toBe('HD163296_13CO_2-1_subimage.fits');
         expect(await workspaceWarnings(page)).toEqual([]);
+    });
+
+    test('Lets the user skip a spectral line query that does not answer, and restores the rest', async ({
+        page,
+    }) => {
+        let answer = true;
+        await page.route('https://splatalogue.online/**', async (route) => {
+            // After the save, the query never answers.
+            if (!answer) return;
+            await route.fulfill({
+                json: [
+                    {
+                        species_id: 1,
+                        name: 'Alpha',
+                        chemical_name: 'Alpha',
+                        orderedFreq: '999.995',
+                        resolved_QNs: '1-0',
+                        linelist: 'Mock',
+                    },
+                ],
+            });
+        });
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'Widgets',
+            'Spectral Line Query',
+        );
+        await page
+            .getByTestId('spectral-line-query-mode-dropdown')
+            .selectOption('Range');
+        await page
+            .getByTestId('spectral-line-query-unit-dropdown')
+            .selectOption('MHz');
+        await page.getByTestId('spectral-line-query-from-input').fill('999.98');
+        await page.getByTestId('spectral-line-query-from-input').press('Tab');
+        await page.getByTestId('spectral-line-query-to-input').fill('1000.01');
+        await page.getByTestId('spectral-line-query-to-input').press('Tab');
+        await page
+            .locator('.spectral-line-query-widget')
+            .getByRole('button', { name: 'Query', exact: true })
+            .click();
+        await expect(
+            page.getByTestId('spectral-line-query-result-info'),
+        ).toContainText('1');
+        await onApp(page, (app) =>
+            app.dialogStore.showDialog('contour-dialog'),
+        );
+        await save(page, database);
+        await onApp(page, (app) =>
+            app.dialogStore.hideDialog('contour-dialog'),
+        );
+
+        answer = false;
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'File',
+            'Open Workspace',
+        );
+        const dialog = workspaceDialog(page);
+        await dialog
+            .locator('.filename-cell')
+            .getByText('roundtrip', { exact: true })
+            .click();
+        await dialog
+            .getByRole('button', { name: /^Open( without \d+ items?)?$/ })
+            .click({ timeout: 15_000 });
+        await expect(page.getByTestId('workspace-restore-step')).toContainText(
+            'Restoring the results of the widgets, such as a spectral line query',
+            { timeout: 15_000 },
+        );
+        await page.getByTestId('workspace-restore-skip-button').click();
+        await expect
+            .poll(() => onApp(page, (app) => app.isLoadingWorkspace))
+            .toBe(false);
+        // The steps after the wait ran: the dialog is open again.
+        await expect(page.getByTestId('contour-dialog')).toBeVisible();
+        expect(await workspaceWarnings(page)).toContain(
+            'Skipped waiting for the results of the widgets, such as a spectral line query or a PV preview. A result that still comes shows without its saved settings',
+        );
     });
 
     test('Warns before opening a workspace whose PV preview is larger than the PV preview cube size limit', async ({
