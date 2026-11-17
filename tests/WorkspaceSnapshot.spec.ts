@@ -5,6 +5,7 @@ import {
     catalog,
     importCatalog,
     openWorkspace,
+    PreferenceLog,
     save,
     start,
     WorkspaceDatabase,
@@ -305,5 +306,245 @@ test.describe('Workspace snapshot of widgets', () => {
         await expect(
             button.locator('[data-icon="double-chevron-up"]'),
         ).toBeVisible();
+    });
+});
+
+test.describe('Workspace snapshot of dialogs', () => {
+    useWorkspace();
+
+    test('Restores whether the Region dialog shows each region in image or world coordinates', async ({
+        page,
+    }) => {
+        await onApp(page, async (app) => {
+            const regionSet = app.activeFrame.regionSet;
+            const image = await regionSet.addRegionAsync(
+                3,
+                [
+                    { x: 20, y: 20 },
+                    { x: 6, y: 6 },
+                ],
+                0,
+                'In image',
+            );
+            const world = await regionSet.addRegionAsync(
+                3,
+                [
+                    { x: 40, y: 40 },
+                    { x: 6, y: 6 },
+                ],
+                0,
+                'In world',
+            );
+            image.setCoordinate('Image');
+            world.setCoordinate('World');
+            regionSet.selectSingleRegion(image);
+            app.dialogStore.showDialog('region-dialog');
+        });
+        const coordinates = () =>
+            onApp(page, (app) =>
+                Object.fromEntries(
+                    app.activeFrame.regionSet.regions
+                        .filter((region: any) => region.name)
+                        .map((region: any) => [region.name, region.coordinate]),
+                ),
+            );
+        const before = { 'In image': 'Image', 'In world': 'World' };
+        expect(await coordinates()).toEqual(before);
+        const dialog = page.getByTestId('region-dialog');
+        await expect(
+            dialog.getByRole('radio', { name: 'Image', exact: true }),
+        ).toBeChecked();
+
+        const workspace = await save(page, database);
+        const saved = workspace.files[0].regionsSet.regions
+            .filter((region: any) => region.name)
+            .map((region: any) => [region.name, region.coordinate]);
+        expect(Object.fromEntries(saved)).toEqual(before);
+
+        await onApp(page, (app) =>
+            app.activeFrame.regionSet.regions.forEach((region: any) =>
+                region.setCoordinate(
+                    region.coordinate === 'Image' ? 'World' : 'Image',
+                ),
+            ),
+        );
+        expect(await coordinates()).not.toEqual(before);
+        await openWorkspace(page);
+        expect(await coordinates()).toEqual(before);
+        await onApp(page, (app) => {
+            const regionSet = app.activeFrame.regionSet;
+            regionSet.selectSingleRegion(
+                regionSet.regions.find(
+                    (region: any) => region.name === 'In image',
+                ),
+            );
+        });
+        await expect(
+            dialog.getByRole('radio', { name: 'Image', exact: true }),
+        ).toBeChecked();
+    });
+
+    test('Puts an open dialog back below the floating widget that was above it', async ({
+        page,
+    }) => {
+        await onApp(page, (app) => {
+            app.dialogStore.showDialog('contour-dialog');
+            app.widgetsStore.createFloatingWidgetOfType('stats');
+        });
+        const order = () =>
+            onApp(page, (app) => {
+                const widget = app.widgetsStore.floatingWidgets.find(
+                    (config: any) => config.type === 'stats',
+                );
+                return (
+                    app.zIndexManager.findIndex(widget.id) >
+                    app.zIndexManager.findIndex('contour-dialog')
+                );
+            });
+        // The widget opened last, so it is above the dialog.
+        expect(await order()).toBe(true);
+
+        const workspace = await save(page, database);
+        expect(workspace.dialogs['contour-dialog'].widgetsBelow).toBe(0);
+
+        await onApp(page, (app) =>
+            app.zIndexManager.updateIndexOnSelect('contour-dialog'),
+        );
+        expect(await order()).toBe(false);
+        await openWorkspace(page);
+        await expect(page.getByTestId('contour-dialog')).toBeVisible();
+        expect(await order()).toBe(true);
+    });
+
+    test('Opens the Preferences, Layout and About dialogs again with their tabs, without changing the preferences', async ({
+        page,
+    }) => {
+        await onApp(page, (app) => {
+            app.dialogStore.showDialog('preference-dialog');
+            // The Performance tab, and the tab of the Layout dialog that lists the saved layouts.
+            app.dialogStore.selectTab('preference-dialog', 8);
+            app.dialogStore.showDialog('layout-dialog');
+            app.dialogStore.selectTab('layout-dialog', 1);
+            app.dialogStore.showDialog('about-dialog');
+        });
+        const preferences = new PreferenceLog();
+        await preferences.install(page);
+        const workspace = await save(page, database);
+        expect(workspace.openDialogs).toEqual(
+            expect.arrayContaining([
+                'preference-dialog',
+                'layout-dialog',
+                'about-dialog',
+            ]),
+        );
+        expect(workspace.dialogs['preference-dialog'].tab).toBe('PERFORMANCE');
+        expect(workspace.dialogs['layout-dialog'].tab).toBe('Layout');
+
+        await onApp(page, (app) => {
+            app.dialogStore.selectTab('preference-dialog', 0);
+            app.dialogStore.selectTab('layout-dialog', 0);
+            ['preference-dialog', 'layout-dialog', 'about-dialog'].forEach(
+                (id) => app.dialogStore.hideDialog(id),
+            );
+        });
+        preferences.clear();
+        await openWorkspace(page);
+        const preferenceDialog = page.getByTestId('preference-dialog');
+        await expect(preferenceDialog).toBeVisible();
+        await expect(
+            preferenceDialog.getByRole('tab', { name: 'Performance' }),
+        ).toHaveAttribute('aria-selected', 'true');
+        await expect(page.getByTestId('layout-dialog')).toBeVisible();
+        expect(
+            await onApp(page, (app) => [
+                app.dialogStore.selectedTabOf('layout-dialog'),
+                app.dialogStore.dialogVisible.get('about-dialog'),
+            ]),
+        ).toEqual([1, true]);
+        // Opening the images still saves the last used folder on this branch.
+        expect(
+            preferences.writes.filter((write) => !('lastUsedFolder' in write)),
+        ).toEqual([]);
+    });
+
+    test('Opens the Snippet dialog with its saved snippet, and empty for a missing snippet or a shared workspace', async ({
+        page,
+    }) => {
+        const code = 'console.log("kept snippet");';
+        await onApp(
+            page,
+            (app, code) => {
+                const snippet = { code, categories: [] };
+                app.snippetStore.snippets.set('kept', snippet);
+                app.dialogStore.showDialog('snippet-dialog', {
+                    snippet,
+                    name: 'kept',
+                });
+            },
+            code,
+        );
+        const shown = () =>
+            onApp(page, (app) => [
+                app.dialogStore.dialogVisible.get('snippet-dialog'),
+                app.snippetStore.activeSnippetName,
+                app.snippetStore.activeSnippet?.code,
+            ]);
+        expect(await shown()).toEqual([true, 'kept', code]);
+        const workspace = await save(page, database);
+        expect(workspace.dialogSettings.snippet).toEqual({ name: 'kept' });
+
+        await onApp(page, (app) => {
+            app.snippetStore.clearActiveSnippet();
+            app.dialogStore.hideDialog('snippet-dialog');
+        });
+        await openWorkspace(page);
+        expect(await shown()).toEqual([true, 'kept', code]);
+        expect(await workspaceWarnings(page)).toEqual([]);
+
+        // The snippets of another user are not the ones of the opener.
+        database.copy('roundtrip', 'shared').editable = false;
+        await openWorkspace(page, 'shared');
+        expect(await shown()).toEqual([true, '', '']);
+
+        const missing = database.copy('roundtrip', 'missing');
+        missing.dialogSettings.snippet.name = 'gone';
+        await openWorkspace(page, 'missing');
+        expect(await shown()).toEqual([true, '', '']);
+        expect(await workspaceWarnings(page)).toContain(
+            'The Snippet dialog is empty, because there is no saved snippet named "gone"',
+        );
+    });
+
+    test('Restores the text of the header search of the File Info dialog', async ({
+        page,
+    }) => {
+        await onApp(page, (app) => {
+            app.dialogStore.showDialog('file-info-dialog');
+            app.dialogStore.setSelectedFileInfoDialogTab('image-header');
+        });
+        const dialog = page.getByTestId('file-info-dialog');
+        const info = dialog.getByTestId('file-info');
+        await info.hover();
+        await info.locator('.header-search-button button').first().click();
+        const search = dialog.getByPlaceholder('Search text');
+        await search.fill('NAXIS');
+        const searchText = () =>
+            onApp(page, (app) => app.dialogStore.fileInfoSearchString);
+        expect(await searchText()).toBe('NAXIS');
+
+        const workspace = await save(page, database);
+        expect(workspace.dialogs['file-info-dialog'].search).toBe('NAXIS');
+
+        await search.fill('');
+        await onApp(page, (app) =>
+            app.dialogStore.hideDialog('file-info-dialog'),
+        );
+        await openWorkspace(page);
+        await expect(dialog).toBeVisible();
+        await expect(search).toHaveValue('NAXIS');
+        // The search stays open after the restore ends.
+        await page.waitForTimeout(500);
+        await expect(search).toHaveValue('NAXIS');
+        expect(await searchText()).toBe('NAXIS');
     });
 });
