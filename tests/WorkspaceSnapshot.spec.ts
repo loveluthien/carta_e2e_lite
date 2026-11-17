@@ -1,8 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { load, PlaywrightDevPage } from '../utilities';
 import {
     BackendGate,
     catalog,
+    catalogFolder,
+    choose,
     importCatalog,
     openWorkspace,
     PreferenceLog,
@@ -461,10 +465,7 @@ test.describe('Workspace snapshot of dialogs', () => {
                 app.dialogStore.dialogVisible.get('about-dialog'),
             ]),
         ).toEqual([1, true]);
-        // Opening the images still saves the last used folder on this branch.
-        expect(
-            preferences.writes.filter((write) => !('lastUsedFolder' in write)),
-        ).toEqual([]);
+        expect(preferences.writes).toEqual([]);
     });
 
     test('Opens the Snippet dialog with its saved snippet, and empty for a missing snippet or a shared workspace', async ({
@@ -546,5 +547,290 @@ test.describe('Workspace snapshot of dialogs', () => {
         await page.waitForTimeout(500);
         await expect(search).toHaveValue('NAXIS');
         expect(await searchText()).toBe('NAXIS');
+    });
+});
+
+test.describe('Workspace snapshot of the image toolbar and online queries', () => {
+    useWorkspace();
+
+    test('Restores the HiPS query form, and whether it queries by object or by center', async ({
+        page,
+    }) => {
+        await onApp(page, (app) => {
+            const hips = app.hipsQueryStore;
+            hips.setHipsSurvey('CDS/P/DSS2/red');
+            hips.setWidth(300);
+            hips.setHeight(200);
+            hips.setObject('M17');
+            hips.setCenterX(10.5);
+            hips.setCenterY(-20.25);
+            hips.setFov(0.5);
+            hips.setCoordsys('galactic');
+            hips.setProjection('AZP');
+            hips.setRotationAngle(30);
+            hips.setQueryByObject(false);
+        });
+        const form = () =>
+            onApp(page, (app) => app.hipsQueryStore.toWorkspaceConfig());
+        const before = await form();
+        expect(before).toEqual({
+            survey: 'CDS/P/DSS2/red',
+            width: 300,
+            height: 200,
+            byObject: false,
+            object: 'M17',
+            center: { x: 10.5, y: -20.25 },
+            fov: 0.5,
+            coordinateSystem: 'galactic',
+            projection: 'AZP',
+            rotation: 30,
+        });
+        const workspace = await save(page, database);
+        expect(workspace.hipsQuery).toEqual(before);
+
+        await onApp(page, (app) => {
+            const hips = app.hipsQueryStore;
+            hips.setObject('M42');
+            hips.setFov(2);
+            hips.setCoordsys('icrs');
+            hips.setProjection('TAN');
+            hips.setRotationAngle(0);
+            hips.setQueryByObject(true);
+        });
+        expect(await form()).not.toEqual(before);
+        await openWorkspace(page);
+        expect(await form()).toEqual(before);
+    });
+
+    test('Restores the listed and the selected VizieR tables without querying VizieR again', async ({
+        page,
+    }) => {
+        let queries = 0;
+        const body = readFileSync(
+            path.join(catalogFolder, 'catalog-sky.vot'),
+            'utf8',
+        );
+        await page.route('**/viz-bin/votable?**', async (route) => {
+            queries++;
+            await route.fulfill({
+                contentType: 'text/xml',
+                body,
+                headers: { 'access-control-allow-origin': '*' },
+            });
+        });
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'View',
+            'Online Data Query',
+        );
+        const dialog = page.getByRole('dialog', { name: 'Online Data Query' });
+        await choose(
+            page,
+            dialog.getByTestId('catalog-query-database-select-button'),
+            'VizieR',
+        );
+        await dialog
+            .getByRole('button', { name: 'Query', exact: true })
+            .click();
+        await expect.poll(() => queries).toBe(1);
+        await expect(dialog.getByText('Found 1 table(s)')).toBeVisible();
+        // The placeholder of the list shows only while no table is selected.
+        const tableList = dialog.locator('.bp6-tag-input input');
+        await tableList.click();
+        const items = page.locator('.vizier-mulit-select .bp6-menu-item');
+        await expect(items.first()).toBeVisible();
+        const listed = await items.allTextContents();
+        await items.first().click();
+        await page.keyboard.press('Escape');
+        const tags = dialog.locator('.vizier-catalog-tag');
+        await expect(tags).toHaveCount(1);
+        const selected = await tags.first().textContent();
+
+        const workspace = await save(page, database);
+        expect(workspace.onlineCatalogQuery.vizierTables.length).toBe(
+            listed.length,
+        );
+        expect(workspace.onlineCatalogQuery.vizierSelectedTables).toEqual([
+            selected,
+        ]);
+
+        await dialog
+            .getByTestId('catalog-query-clear-vizier-selection-button')
+            .click();
+        await expect(tags).toHaveCount(0);
+        await openWorkspace(page);
+        await expect(tags).toHaveCount(1);
+        await expect(tags.first()).toHaveText(selected!);
+        await tableList.click();
+        // Each table is listed again by its name. A table without a description shows "undefined"
+        // after a query, so compare the names only.
+        await expect(items).toHaveText(
+            workspace.onlineCatalogQuery.vizierTables.map(
+                (table: any) => new RegExp(`^\\d+\\. .*${table.name}`),
+            ),
+        );
+        await page.keyboard.press('Escape');
+        expect(queries).toBe(1);
+        // The restored list is saved again as it was.
+        const again = await save(page, database, 'again');
+        expect(again.onlineCatalogQuery.vizierTables).toEqual(
+            workspace.onlineCatalogQuery.vizierTables,
+        );
+
+        // A workspace without a list clears the list.
+        const empty = database.copy('roundtrip', 'empty');
+        delete empty.onlineCatalogQuery.vizierTables;
+        delete empty.onlineCatalogQuery.vizierSelectedTables;
+        await openWorkspace(page, 'empty');
+        await expect(tags).toHaveCount(0);
+        // The count of the query is cleared with the list.
+        await expect(dialog.getByText(/Found \d+ table/)).toHaveCount(0);
+        // The dialog shows the list of tables only when there is one.
+        await expect(tableList).toHaveCount(0);
+        expect(queries).toBe(1);
+    });
+
+    test('Restores the image toolbar, the type of a new region and a mirrored cursor', async ({
+        page,
+    }) => {
+        await onApp(page, (app) => {
+            app.setToolbarExpanded(false);
+            app.updateActiveLayer('catalog');
+            // An ellipse, and the mouse creates regions.
+            app.activeFrame.regionSet.setNewRegionType(4);
+            app.activeFrame.regionSet.setMode(1);
+            app.toggleCursorMirror();
+        });
+        const state = () =>
+            onApp(page, (app) => ({
+                expanded: app.isToolbarExpanded,
+                layer: app.activeLayer,
+                newRegionType: app.activeFrame.regionSet.newRegionType,
+                mode: app.activeFrame.regionSet.mode,
+                mirrored: app.isCursorMirrored,
+            }));
+        const before = await state();
+        expect(before).toEqual({
+            expanded: false,
+            layer: 'catalog',
+            newRegionType: 4,
+            mode: 1,
+            mirrored: true,
+        });
+        const workspace = await save(page, database);
+        expect(workspace.toolbar).toEqual({
+            expanded: false,
+            activeLayer: 'catalog',
+            newRegionType: 4,
+            regionMode: 1,
+        });
+        expect(workspace.cursor.mirrored).toBe(true);
+
+        await onApp(page, (app) => {
+            app.setToolbarExpanded(true);
+            app.updateActiveLayer('regionMoving');
+            app.activeFrame.regionSet.setNewRegionType(3);
+            app.activeFrame.regionSet.setMode(0);
+            app.toggleCursorMirror();
+        });
+        await openWorkspace(page);
+        expect(await state()).toEqual(before);
+    });
+
+    test('Restores the image that the Beam tab of the image view settings shows', async ({
+        page,
+    }) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits');
+        await load(page, 'HD163296_C18O_2-1_subimage.fits', true);
+        const shown = () =>
+            onApp(page, (app) => {
+                const beam = app.overlaySettings.beam;
+                return [
+                    app.getFrame(beam.selectedFileId)?.filename,
+                    app.activeFrame.filename,
+                ];
+            });
+        await onApp(page, (app) =>
+            app.overlaySettings.beam.setSelectedFrame(
+                app.frames[0].frameInfo.fileId,
+            ),
+        );
+        const before = await shown();
+        expect(before).toEqual([
+            'HD163296_13CO_2-1_subimage.fits',
+            'HD163296_C18O_2-1_subimage.fits',
+        ]);
+        const workspace = await save(page, database);
+        expect(workspace.beamSettingsImageId).toBe(workspace.files[0].id);
+
+        await onApp(page, (app) =>
+            app.overlaySettings.beam.setSelectedFrame(
+                app.activeFrame.frameInfo.fileId,
+            ),
+        );
+        expect(await shown()).not.toEqual(before);
+        await openWorkspace(page);
+        expect(await shown()).toEqual(before);
+    });
+
+    test('Leaves a region that the backend refused out of the saved workspace, and saves the rest', async ({
+        page,
+    }) => {
+        await onApp(page, async (app) => {
+            const regionSet = app.activeFrame.regionSet;
+            await regionSet.addRegionAsync(
+                3,
+                [
+                    { x: 20, y: 20 },
+                    { x: 6, y: 6 },
+                ],
+                0,
+                'Kept',
+            );
+            const refused = await regionSet.addRegionAsync(
+                3,
+                [
+                    { x: 40, y: 40 },
+                    { x: 6, y: 6 },
+                ],
+                0,
+                'Refused',
+            );
+            // A region that the backend refused keeps a temporary ID below 0.
+            refused.setRegionId(-5);
+        });
+        const workspace = await save(page, database);
+        expect(
+            workspace.files[0].regionsSet.regions
+                .map((region: any) => region.name)
+                .filter(Boolean),
+        ).toEqual(['Kept']);
+        await expect(
+            page.locator('.bp6-toast').filter({
+                hasText: 'item(s) could not be saved in workspace "roundtrip"',
+            }),
+        ).toHaveCount(1);
+        expect(await workspaceWarnings(page)).toContain(
+            'Could not save the region "Refused" of catalog-image.fits: the backend has not accepted the region',
+        );
+    });
+
+    test('Leaves the last used folder alone when a workspace opens its images', async ({
+        page,
+    }) => {
+        await save(page, database);
+        // Open an image from another folder, which is now the last used folder.
+        await load(page, 'HD163296_13CO_2-1_subimage.fits');
+        const folder = () =>
+            onApp(page, (app) => app.fileBrowserStore.startingDirectory);
+        const before = await folder();
+        expect(before).not.toContain('catalogs');
+        const preferences = new PreferenceLog();
+        await preferences.install(page);
+        await openWorkspace(page);
+        expect(
+            await onApp(page, (app) => app.activeFrame.frameInfo.directory),
+        ).toContain('catalogs');
+        expect(await folder()).toBe(before);
+        expect(preferences.writes).toEqual([]);
     });
 });
