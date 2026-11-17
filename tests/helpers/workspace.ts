@@ -345,8 +345,11 @@ export function gridState(page: Page) {
         const app = (window as any).app;
         const config = app.imageViewConfigStore;
         const preference = app.preferenceStore;
+        // The image view settings also keep other values, such as the tab of the settings panel.
+        const { multiPanelEnabled, panelMode, panelColumns, panelRows } =
+            config.toConfig();
         return {
-            session: config.toConfig(),
+            session: { multiPanelEnabled, panelMode, panelColumns, panelRows },
             shown: {
                 mode: config.imagePanelMode,
                 columns: config.numImageColumns,
