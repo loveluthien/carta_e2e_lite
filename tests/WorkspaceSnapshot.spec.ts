@@ -815,6 +815,21 @@ test.describe('Workspace snapshot of the image toolbar and online queries', () =
             // A region that the backend refused keeps a temporary ID below 0.
             refused.setRegionId(-5);
         });
+        // The Save mode of the Workspace dialog lists the region before the save, with what the user can do.
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'File',
+            'Save Workspace',
+        );
+        const dialog = workspaceDialog(page);
+        await expect(dialog.getByTestId('workspace-save-issue')).toHaveText([
+            'Could not save the region "Refused" of catalog-image.fits: the backend has not accepted the region' +
+                'Wait until the backend accepts the region, or delete the region and draw it again',
+        ]);
+        await expect(dialog.getByTestId('workspace-save-button')).toHaveText(
+            'Save without 1 item',
+        );
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
         const workspace = await save(page, database);
         expect(
             workspace.files[0].regionsSet.regions
@@ -1186,6 +1201,43 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
         );
     });
 
+    test('Updates the list of the Save Workspace dialog when the session changes', async ({
+        page,
+    }) => {
+        await onApp(page, async (app) => {
+            const refused = await app.activeFrame.regionSet.addRegionAsync(
+                3,
+                [
+                    { x: 40, y: 40 },
+                    { x: 6, y: 6 },
+                ],
+                0,
+                'Refused',
+            );
+            refused.setRegionId(-5);
+        });
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'File',
+            'Save Workspace',
+        );
+        const dialog = workspaceDialog(page);
+        await expect(dialog.getByTestId('workspace-save-issue')).toHaveCount(1);
+        await onApp(page, (app) => {
+            const regionSet = app.activeFrame.regionSet;
+            regionSet.deleteRegion(
+                regionSet.regions.find(
+                    (region: any) => region.name === 'Refused',
+                ),
+            );
+        });
+        // The dialog stays open. Its list and its button follow the session.
+        await expect(dialog.getByTestId('workspace-save-issue')).toHaveCount(0);
+        await expect(dialog.getByTestId('workspace-save-button')).toHaveText(
+            'Save',
+        );
+        await page.keyboard.press('Escape');
+    });
+
     test('Refuses to save a workspace while a moment, PV or fitting image is being made', async ({
         page,
     }) => {
@@ -1198,16 +1250,21 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
             await dialog
                 .getByPlaceholder('Enter workspace name')
                 .fill('refused');
-            await dialog
-                .getByRole('button', { name: 'Save', exact: true })
-                .click();
-            const alert = page.getByRole('alertdialog');
-            await expect(alert).toContainText(
+            // The dialog says why before the user saves, and the button and Enter do not save.
+            await expect(
+                dialog.getByTestId('workspace-save-blocker'),
+            ).toHaveText(
                 'Cannot save workspace while a moment, PV or fitting image is still being made. Please wait for it to finish.',
             );
-            await alert
-                .getByRole('button', { name: 'OK', exact: true })
-                .click();
+            await expect(
+                dialog.getByTestId('workspace-save-button'),
+            ).toHaveAttribute('aria-disabled', 'true');
+            await expect(
+                dialog.getByTestId('workspace-save-button'),
+            ).toHaveText('Save');
+            await dialog
+                .getByPlaceholder('Enter workspace name')
+                .press('Enter');
             expect(database.entries.has('refused')).toBe(false);
             await page.keyboard.press('Escape');
         };

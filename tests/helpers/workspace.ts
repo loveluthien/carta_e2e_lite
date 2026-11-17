@@ -139,7 +139,8 @@ export async function save(
     const dialog = workspaceDialog(page);
     await expect(dialog).toBeVisible();
     await dialog.getByPlaceholder('Enter workspace name').fill(name);
-    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    // The button says "Save without N items" when the session has items that the workspace cannot keep.
+    await dialog.getByTestId('workspace-save-button').click();
     await expect(dialog).toBeHidden();
     expect(database.entries.has(name)).toBe(true);
     return database.entries.get(name);
