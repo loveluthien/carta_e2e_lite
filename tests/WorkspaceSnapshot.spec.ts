@@ -1302,7 +1302,7 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
             await expect(
                 dialog.getByTestId('workspace-save-blocker'),
             ).toHaveText(
-                'Cannot save workspace while a moment, PV or fitting image is still being made. Please wait for it to finish.',
+                'Cannot save workspace while a moment or PV image is still being made or an image fitting is still running. Please wait for it to finish.',
             );
             await expect(
                 dialog.getByTestId('workspace-save-button'),
