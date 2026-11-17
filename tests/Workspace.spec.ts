@@ -1559,6 +1559,57 @@ app.updateActiveImageByFrame(first);
         await evidence(page, info, 'dialog-place-and-tab');
     });
 
+    test('Restores the cursor that is not frozen to where it was, while the mouse is outside the image view', async ({
+        page,
+    }, info) => {
+        const image = 'HD163296_13CO_2-1_subimage.fits';
+        await load(page, image, false);
+        const cursor = () =>
+            page.evaluate(() => {
+                const position = (window as any).app.activeFrame.cursorInfo
+                    ?.posImageSpace;
+                return { x: Math.round(position.x), y: Math.round(position.y) };
+            });
+        const viewer = page.getByTestId('viewer-div');
+        const box = (await viewer.boundingBox())!;
+        await page.mouse.move(
+            box.x + box.width * 0.35,
+            box.y + box.height * 0.4,
+        );
+        let saved = await cursor();
+        await expect
+            .poll(async () => {
+                const current = await cursor();
+                const isStill = current.x === saved.x && current.y === saved.y;
+                saved = current;
+                return isStill;
+            })
+            .toBe(true);
+        expect(
+            await page.evaluate(() => (window as any).app.isCursorFrozen),
+        ).toBe(false);
+
+        const workspace = await save(page, database);
+        expect(workspace.cursor.frozen).toBe(false);
+        expect(Math.round(workspace.cursor.position.x)).toBe(saved.x);
+        expect(Math.round(workspace.cursor.position.y)).toBe(saved.y);
+
+        // Replace the image, which puts the cursor in the middle of the new one, and keep the mouse off the image view.
+        await load(page, 'catalog-image.fits', false, catalogFolder);
+        await page.mouse.move(5, 1070);
+        expect(await cursor()).not.toEqual(saved);
+        await openWorkspace(page);
+
+        await expect.poll(cursor).toEqual(saved);
+        await expect(page.getByTestId('viewer-cursor-info-bar')).toContainText(
+            `Image: (${saved.x}, ${saved.y})`,
+        );
+        await expect(
+            page.locator('.spatial-profiler-widget').first(),
+        ).toContainText(`Image: ${saved.x} px`);
+        await evidence(page, info, 'cursor-not-frozen');
+    });
+
     test.describe('Restore edge cases', () => {
         test('Drops a catalog that cannot be restored and saves the fallback widgets', async ({
             page,
