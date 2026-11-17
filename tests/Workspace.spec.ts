@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
     activate,
     getFrames,
+    LayoutName,
     load,
     PlaywrightDevPage,
     renderedPixelRgb,
@@ -1330,6 +1331,37 @@ app.updateActiveImageByFrame(first);
 
     // Restoring locks the UI with no Cancel, so these act through the UI only before or after a
     // restore and use the app API for anything that must happen while one runs.
+    test('Restores the animator showing the step instead of the frame rate', async ({
+        page,
+    }, info) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits', false);
+        await new PlaywrightDevPage(page).applyLayout(LayoutName.CubeView);
+        const mode = page
+            .getByTestId('animator-0-content')
+            .getByRole('combobox');
+        const control = page.getByTestId('animator-control-input');
+        await mode.selectOption('Step');
+        await control.fill('3');
+        await control.press('Tab');
+        await expect
+            .poll(() =>
+                page.evaluate(() => (window as any).app.animatorStore.step),
+            )
+            .toBe(3);
+        const workspace = await save(page, database);
+        expect(workspace.animator).toMatchObject({
+            numericInputType: 'Step',
+            step: 3,
+        });
+        // Show the frame rate before the restore, so that the restore has to switch back.
+        await mode.selectOption('Frame rate');
+        await expect(mode).toHaveValue('Frame rate');
+        await openWorkspace(page);
+        await expect(mode).toHaveValue('Step');
+        await expect(control).toHaveValue('3');
+        await evidence(page, info, 'animator-step');
+    });
+
     test.describe('Restore edge cases', () => {
         test('Drops a catalog that cannot be restored and saves the fallback widgets', async ({
             page,
