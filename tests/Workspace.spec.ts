@@ -2245,6 +2245,46 @@ app.updateActiveImageByFrame(first);
         await evidence(page, info, 'cursor-not-frozen');
     });
 
+    test('Opens the workspace that is clicked in the Workspace dialog when Enter is pressed', async ({
+        page,
+    }, info) => {
+        await save(page, database);
+        await load(
+            page,
+            'catalog-angular-size-image.fits',
+            false,
+            catalogFolder,
+        );
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'File',
+            'Open Workspace',
+        );
+        const dialog = workspaceDialog(page);
+        await dialog
+            .locator('.filename-cell')
+            .getByText('roundtrip', { exact: true })
+            .click();
+        // Enter opens the workspace only after the dialog has checked it, as the Open button does.
+        await expect(
+            dialog.getByRole('button', {
+                name: /^Open( without \d+ items?)?$/,
+            }),
+        ).toBeEnabled({ timeout: 15000 });
+        // The click moved the focus from the name field to the list.
+        await expect(
+            dialog.getByRole('listbox', { name: 'Workspaces' }),
+        ).toBeFocused();
+        await page.keyboard.press('Enter');
+        await finishRestore(page);
+        await expect(dialog).toBeHidden();
+        await expect
+            .poll(() =>
+                page.evaluate(() => (window as any).app.activeFrame.filename),
+            )
+            .toBe('catalog-image.fits');
+        await evidence(page, info, 'open-with-enter');
+    });
+
     test.describe('Restore edge cases', () => {
         test('Drops a catalog that cannot be restored and saves the fallback widgets', async ({
             page,
