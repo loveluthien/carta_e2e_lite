@@ -949,6 +949,54 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
         expect(await workspaceWarnings(page)).toEqual([]);
     });
 
+    test('Makes the PV preview again as it was made, after the settings of the PV Generator changed', async ({
+        page,
+    }) => {
+        test.setTimeout(120_000);
+        await startPvPreview(page);
+        const previewSize = () =>
+            onApp(page, (app) => {
+                const info = [
+                    ...app.widgetsStore.pvGeneratorWidgets.values(),
+                ][0]?.previewFrame?.frameInfo.fileInfoExtended;
+                return info ? [info.width, info.height] : null;
+            });
+        const made = await previewSize();
+        expect(made).not.toBeNull();
+        // Change a setting after the preview was made. The preview shows the old setting until it is made again.
+        await onApp(page, (app) =>
+            [...app.widgetsStore.pvGeneratorWidgets.values()][0].setXYRebin(2),
+        );
+        expect(await previewSize()).toEqual(made);
+        const workspace = await save(page, database);
+        const saved: any = Object.values(workspace.plotWidgets).find(
+            (config: any) => config.type === 'pv-generator',
+        );
+        expect(saved.preview.request).toMatchObject({ xyRebin: 1 });
+
+        await previewCloseBtn(page).click();
+        await expect(previewWidget(page)).toBeHidden();
+        await openWorkspace(page);
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        await expect.poll(previewSize).toEqual(made);
+        // The widget keeps the setting that the user changed.
+        expect(
+            await onApp(
+                page,
+                (app) =>
+                    [...app.widgetsStore.pvGeneratorWidgets.values()][0]
+                        .xyRebin,
+            ),
+        ).toBe(2);
+        expect(await workspaceWarnings(page)).toEqual([]);
+        // A preview made with the changed setting has another size.
+        await previewCloseBtn(page).click();
+        await expect(previewWidget(page)).toBeHidden();
+        await previewButton(page).click();
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        await expect.poll(previewSize).not.toEqual(made);
+    });
+
     test('Lets the user skip a spectral line query that does not answer, and restores the rest', async ({
         page,
     }) => {
