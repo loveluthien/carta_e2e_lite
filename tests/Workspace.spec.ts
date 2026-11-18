@@ -2400,7 +2400,7 @@ app.updateActiveImageByFrame(first);
         await evidence(page, info, 'open-with-enter');
     });
 
-    test('Shows an open analysis dialog in the workspace thumbnail, and leaves out other dialogs', async ({
+    test('Shows the open dialogs that a workspace keeps in its thumbnail, and leaves out the Save dialog', async ({
         page,
     }, info) => {
         // Returns the share of pixels in a rectangle of the window that differ between two thumbnails.
@@ -2442,8 +2442,8 @@ app.updateActiveImageByFrame(first);
                 },
                 { first, second, box },
             );
-        const wholeWindow = { x: 0, y: 0, width: 1920, height: 1080 };
 
+        // The Save dialog is open while the thumbnail is taken, so this thumbnail shows no dialog.
         const plain = (await save(page, database, 'no-dialog')).thumbnail;
         expect(plain).toMatch(/^data:image\//);
 
@@ -2462,15 +2462,16 @@ app.updateActiveImageByFrame(first);
         await page.getByTestId('contour-dialog-header-close-button').click();
         await expect(contourDialog).toBeHidden();
 
-        // The preferences dialog is not an analysis dialog, so the thumbnail leaves it out.
+        // A workspace keeps the Preferences dialog open too, so the thumbnail shows it.
         await new PlaywrightDevPage(page).selectMenuItem('File', 'Preferences');
         const preferences = page.locator('.preference-dialog');
         await expect(preferences).toBeVisible();
+        const preferencesBox = (await preferences.boundingBox())!;
         const withPreferences = (await save(page, database, 'preferences'))
             .thumbnail;
         expect(
-            await changedShare(plain, withPreferences, wholeWindow),
-        ).toBeLessThan(0.01);
+            await changedShare(plain, withPreferences, preferencesBox),
+        ).toBeGreaterThan(0.5);
         await evidence(page, info, 'thumbnail-dialogs');
     });
 
