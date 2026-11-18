@@ -893,6 +893,60 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
                     ?.previewFrame?.renderConfig.colorMap ?? null,
         );
 
+    test('Makes the PV preview active again, and puts its viewer back below the PV Generator', async ({
+        page,
+    }) => {
+        test.setTimeout(120_000);
+        await startPvPreview(page);
+        const state = () =>
+            onApp(page, (app) => {
+                const widgets = app.widgetsStore.floatingWidgets;
+                const idOf = (type: string) =>
+                    widgets.find((widget: any) => widget.type === type)?.id;
+                const generator = [
+                    ...app.widgetsStore.pvGeneratorWidgets.values(),
+                ][0];
+                return {
+                    isPreviewActive:
+                        !!generator?.previewFrame &&
+                        app.activeFrame === generator.previewFrame,
+                    isViewerBelowGenerator:
+                        app.zIndexManager.findIndex(idOf('pv-preview')) <
+                        app.zIndexManager.findIndex(idOf('pv-generator')),
+                };
+            });
+        // Make the preview active, and bring the PV Generator in front of its viewer.
+        await onApp(page, (app) => {
+            const generator = [
+                ...app.widgetsStore.pvGeneratorWidgets.values(),
+            ][0];
+            app.updateActiveImageByFrame(generator.previewFrame);
+            const id = app.widgetsStore.floatingWidgets.find(
+                (widget: any) => widget.type === 'pv-generator',
+            ).id;
+            app.zIndexManager.updateIndexOnSelect(id);
+        });
+        expect(await state()).toEqual({
+            isPreviewActive: true,
+            isViewerBelowGenerator: true,
+        });
+
+        const workspace = await save(page, database);
+        const saved: any = Object.values(workspace.plotWidgets).find(
+            (config: any) => config.type === 'pv-generator',
+        );
+        expect(saved.preview.isActive).toBe(true);
+        expect(saved.preview.panel.widgetsBelow).toBe(0);
+
+        await openWorkspace(page);
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        expect(await workspaceWarnings(page)).toEqual([]);
+        expect(await state()).toEqual({
+            isPreviewActive: true,
+            isViewerBelowGenerator: true,
+        });
+    });
+
     test('Restores a docked PV Preview Viewer in its place, and shows the preview in it again', async ({
         page,
     }) => {
