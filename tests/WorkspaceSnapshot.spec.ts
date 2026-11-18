@@ -573,6 +573,62 @@ test.describe('Workspace snapshot of dialogs', () => {
         expect(await shown()).toEqual([true, code]);
     });
 
+    test('Turns code snippets on for the session only when the workspace has the Snippet dialog open and the preference is off', async ({
+        page,
+    }) => {
+        await onApp(page, (app) => {
+            app.preferenceStore.preferences.set('codeSnippetsEnabled', true);
+            app.dialogStore.showDialog('snippet-dialog', { newSnippet: true });
+        });
+        await save(page, database);
+        const snippets = () =>
+            onApp(page, (app) => ({
+                preference: app.preferenceStore.isCodeSnippetsEnabled,
+                shown: app.preferenceStore.areCodeSnippetsShown,
+                dialog: app.dialogStore.dialogVisible.get('snippet-dialog'),
+            }));
+        // The opener has code snippets off.
+        await onApp(page, (app) => {
+            app.dialogStore.hideDialog('snippet-dialog');
+            app.preferenceStore.preferences.set('codeSnippetsEnabled', false);
+        });
+        await expect(
+            page.getByRole('menuitem', { name: 'Snippets' }),
+        ).toBeHidden();
+        const preferences = new PreferenceLog();
+        await preferences.install(page);
+
+        await openWorkspace(page);
+        expect(await snippets()).toEqual({
+            preference: false,
+            shown: true,
+            dialog: true,
+        });
+        await expect(
+            page.getByRole('menuitem', { name: 'Snippets' }),
+        ).toBeVisible();
+        expect(await workspaceWarnings(page)).toContain(
+            'Code snippets are turned on for this session only, because the workspace has the Snippet dialog open. The preference stays off',
+        );
+        expect(preferences.writes).toEqual([]);
+        await page
+            .locator('.workspace-restore-report-dialog')
+            .getByTestId('workspace-restore-report-close-button')
+            .click();
+
+        // A workspace without the Snippet dialog leaves them on for the session.
+        await onApp(page, (app) =>
+            app.dialogStore.hideDialog('snippet-dialog'),
+        );
+        await save(page, database, 'no-snippet');
+        await openWorkspace(page, 'no-snippet');
+        expect(await snippets()).toEqual({
+            preference: false,
+            shown: true,
+            dialog: false,
+        });
+    });
+
     test('Restores the text of the header search of the File Info dialog', async ({
         page,
     }) => {
