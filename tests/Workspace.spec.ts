@@ -4748,7 +4748,7 @@ blend.addSelectedFrame(app.frames[1]);
                 await page.evaluate(() =>
                     (window as any).app.imageViewConfigStore.toConfig(),
                 ),
-            ).toEqual(changed);
+            ).toEqual(expect.objectContaining(changed));
             expect(prefs.gridWrites()).toEqual([]);
         });
 
@@ -4821,6 +4821,109 @@ blend.addSelectedFrame(app.frames[1]);
                 }
             }
             await evidence(page, info, 'image-grid-fallback');
+        });
+
+        test('Restores the pixel grid, NaN color, smoothed bias/contrast and cursor info without changing the user default, and follows a default changed after the restore', async ({
+            page,
+        }, info) => {
+            const keys = {
+                pixelGridVisible: 'pixelGridVisible',
+                pixelGridColor: 'pixelGridColor',
+                nanColor: 'nanColorHex',
+                smoothedBiasContrast: 'useSmoothedBiasContrast',
+                cursorInfoVisible: 'cursorInfoVisible',
+            };
+            const setDefaults = (values: Record<string, unknown>) =>
+                page.evaluate(
+                    ([values, keys]) => {
+                        const preferenceStore = (window as any).app
+                            .preferenceStore;
+                        for (const [name, value] of Object.entries(values)) {
+                            preferenceStore.setPreference(keys[name], value);
+                        }
+                    },
+                    [values, keys] as const,
+                );
+            const state = () =>
+                page.evaluate(() => {
+                    const app = (window as any).app;
+                    const config = app.imageViewConfigStore;
+                    const preference = app.preferenceStore;
+                    return {
+                        session: {
+                            pixelGridVisible: config.isPixelGridVisible,
+                            pixelGridColor: config.pixelGridColor,
+                            nanColor: config.nanColor,
+                            smoothedBiasContrast:
+                                config.shouldUseSmoothedBiasContrast,
+                            cursorInfoVisible: config.cursorInfoVisible,
+                        },
+                        preference: {
+                            pixelGridVisible: preference.isPixelGridVisible,
+                            pixelGridColor: preference.pixelGridColor,
+                            nanColor: preference.nanColorHex,
+                            smoothedBiasContrast:
+                                preference.shouldUseSmoothedBiasContrast,
+                            cursorInfoVisible: preference.cursorInfoVisible,
+                        },
+                    };
+                });
+            const displayWrites = () =>
+                prefs.writes.filter((write) =>
+                    Object.keys(write).some((key) =>
+                        Object.values(keys).includes(key),
+                    ),
+                );
+            const saved = {
+                pixelGridVisible: true,
+                pixelGridColor: 'auto-red',
+                nanColor: 'rgba(255, 0, 0, 0.5)',
+                smoothedBiasContrast: false,
+                cursorInfoVisible: 'never',
+            };
+            const later = {
+                pixelGridVisible: false,
+                pixelGridColor: '#00ff00',
+                nanColor: '#000000',
+                smoothedBiasContrast: true,
+                cursorInfoVisible: 'always',
+            };
+            await setDefaults(saved);
+            await expect
+                .poll(state)
+                .toEqual({ session: saved, preference: saved });
+            const workspace = await save(page, database);
+            expect(imageViews(workspace.layout)[0].widgetSettings).toEqual(
+                expect.objectContaining(saved),
+            );
+
+            await setDefaults(later);
+            await expect
+                .poll(state)
+                .toEqual({ session: later, preference: later });
+            prefs.clear();
+
+            await openWorkspace(page);
+            await expect
+                .poll(state)
+                .toEqual({ session: saved, preference: later });
+            const cursorBar = page.getByTestId('viewer-cursor-info-bar');
+            await page.locator('#image-panel-0-0').hover();
+            await expect(cursorBar).toHaveCount(0);
+            expect(displayWrites()).toEqual([]);
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await evidence(page, info, 'image-view-display');
+
+            // A change of a default in the Preferences dialog shows at once, also back to the value it had.
+            await setDefaults({ nanColor: '#123456' });
+            await setDefaults({ nanColor: later.nanColor });
+            await expect.poll(state).toEqual({
+                session: { ...saved, nanColor: later.nanColor },
+                preference: later,
+            });
+            await setDefaults({ cursorInfoVisible: 'activeImage' });
+            await page.locator('#image-panel-0-0').hover();
+            await expect(cursorBar).toHaveCount(1);
         });
 
         test('Edits a restored grid through the settings panel and toolbar as the user default, and keeps it when a preset layout is applied', async ({
