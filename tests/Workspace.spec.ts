@@ -6384,6 +6384,58 @@ blend.addSelectedFrame(app.frames[1]);
             expect(overlayWrites()).toEqual([]);
         });
 
+        test('Uses the user default for each overlay setting a workspace leaves out, not what an earlier workspace showed', async ({
+            page,
+        }) => {
+            await load(page, 'cube.fits');
+            const look = () =>
+                page.evaluate(() => {
+                    const overlay = (window as any).app.overlaySettings;
+                    return {
+                        color: overlay.global.color,
+                        grid: overlay.grid.isVisible,
+                        title: overlay.title.isVisible,
+                        colorbarPosition: overlay.colorbar.position,
+                        colorbarWidth: overlay.colorbar.width,
+                    };
+                });
+            const defaults = await look();
+            await new PlaywrightDevPage(page).fillSnippetInput(
+                'const o = app.overlaySettings; o.global.setColor("auto-red"); o.grid.setVisible(!o.grid.isVisible); o.title.setVisible(true); o.colorbar.setPosition("top"); o.colorbar.setWidth(30);',
+            );
+            const shown = {
+                color: 'auto-red',
+                grid: !defaults.grid,
+                title: true,
+                colorbarPosition: 'top',
+                colorbarWidth: 30,
+            };
+            await expect.poll(look).toEqual(shown);
+            await save(page, database, 'full');
+
+            const settingsOf = (name: string) =>
+                imageViews(database.copy('full', name).layout)[0]
+                    .widgetSettings;
+            const partial = settingsOf('partial');
+            delete partial.wcsOverlay.global.color;
+            delete partial.wcsOverlay.grid.isVisible;
+            delete partial.wcsOverlay.title;
+            delete partial.wcsOverlay.colorbar.position;
+            delete partial.wcsOverlay.colorbar.width;
+            delete settingsOf('none').wcsOverlay;
+            prefs.clear();
+
+            // Each workspace opens after the full one, so keeping what the session showed would show.
+            for (const name of ['partial', 'none']) {
+                await openWorkspace(page, 'full');
+                await expect.poll(look, { message: name }).toEqual(shown);
+                await openWorkspace(page, name);
+                await expect.poll(look, { message: name }).toEqual(defaults);
+                expect(await workspaceWarnings(page)).toEqual([]);
+            }
+            expect(overlayWrites()).toEqual([]);
+        });
+
         test('Restores the colorbar and the custom colorbar label of each image from the workspace', async ({
             page,
         }, info) => {
