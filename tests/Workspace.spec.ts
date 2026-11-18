@@ -316,6 +316,50 @@ test.describe('Workspace', () => {
     });
     test.afterEach(() => gate.release());
 
+    test('Keeps the saved zoom and center when a workspace opens at startup with the zoom mode set to fit', async ({
+        page,
+    }) => {
+        const view = () =>
+            page.evaluate(() => {
+                const app = (window as any).app;
+                const frame = app.activeFrame;
+                return {
+                    zoomMode: app.preferenceStore.zoomMode,
+                    zoom: frame?.zoomLevel,
+                    center: frame && { x: frame.center.x, y: frame.center.y },
+                };
+            });
+        await page.evaluate(() => {
+            const app = (window as any).app;
+            app.preferenceStore.setPreference('zoomMode', 'fit');
+            app.activeFrame.setZoom(7.5);
+            app.activeFrame.setCenter(12, 20);
+        });
+        const saved = await view();
+        expect(saved).toEqual({
+            zoomMode: 'fit',
+            zoom: 7.5,
+            center: { x: 12, y: 20 },
+        });
+        await save(page, database, 'startup');
+
+        const url = new URL(page.url());
+        url.searchParams.set('workspace', 'startup');
+        await page.goto(url.toString());
+        await page.waitForFunction(
+            () =>
+                (window as any).app?.activeFrame &&
+                (window as any).app.isLoadingWorkspace === false,
+        );
+        // The image view fits an image to the view when it first gets its size. Make sure that it has done so.
+        await expect
+            .poll(() => page.evaluate(() => (window as any).app.fullViewWidth))
+            .toBeGreaterThan(1);
+        await page.waitForTimeout(1000);
+        expect(await view()).toEqual(saved);
+        expect(await workspaceWarnings(page)).toEqual([]);
+    });
+
     test('Restores images, active image, rendering and embedded layout', async ({
         page,
     }, info) => {
