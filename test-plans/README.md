@@ -1,6 +1,6 @@
 # CARTA E2E test plans
 
-This directory maps every currently collected Playwright test to its action and expected result. The collector reports **197 cases in 21 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
+This directory maps every currently collected Playwright test to its action and expected result. The collector reports **397 cases in 25 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
 
 ## Shared execution plan
 
@@ -20,9 +20,13 @@ npm test
 npm run report
 ```
 
-`npm test` starts or reuses one CARTA backend, then runs the selected projects sequentially with up to six workers each. It writes a separate HTML report to `playwright-report/<project>/` for each project.
+`npm test` starts or reuses one CARTA backend, then runs the selected projects sequentially with the worker count from `workers` in `setting.env` (default 6; `--workers` overrides it). It writes a separate HTML report to `playwright-report/<project>/` for each project.
 
 Failed project runs make `npm test` exit with an error. Review the failed project's report for details.
+
+Browser console messages and uncaught page errors are written to each test's `page.log` and attached to its report, instead of being printed in the terminal. Repeated `goto()` calls on the same page keep one logger and append to the same file.
+
+When the runner or Playwright starts CARTA, backend stdout/stderr are redirected to the ignored project-root `backend.log`. Each backend launch replaces that file; reusing an existing server does not redirect its output. Backend startup errors point to the log for diagnostics.
 
 The project reports are merged into `playwright-report/combined/`. Use `npm run report` to open the combined report; focused runs include the selected projects. Direct `npx playwright test` runs all five projects in parallel and produces one combined report.
 
@@ -32,34 +36,42 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 
 ## Plans
 
-| Plan                                    | Cases | Focus                                                                                                                           |
-| --------------------------------------- | ----: | ------------------------------------------------------------------------------------------------------------------------------- |
-| [Animator](./Animator.md)               |     5 | Channel and polarization navigation, spectral matching, playback modes and viewer/profile synchronization.                      |
-| [Catalog](./Catalog.md)                 |     7 | Local catalog table, overlay, plot, coordinate and styling behavior.                                                            |
-| [ChannelMap](./ChannelMap.md)           |     4 | Channel-map empty state, controls, image panels and selection synchronization.                                                  |
-| [Contours](./Contours.md)               |     8 | Generators, scaling, Apply/Clear recovery, styling, spatial and spectral matching together, histogram and smoothing.            |
-| [CursorInfo](./CursorInfo.md)           |     1 | Cursor values and coordinates across viewer, widget and profilers.                                                              |
-| [Histogram](./Histogram.md)             |     1 | Channel-dependent histogram and pixel-bound validation.                                                                         |
-| [ImageFitting](./ImageFitting.md)       |     2 | Fit validation and derived model/residual images.                                                                               |
-| [ImageLayer](./ImageLayer.md)           |     6 | Layer matching, WCS alignment and reordering.                                                                                   |
-| [ImageViewer](./ImageViewer.md)         |    21 | Viewer controls, settings, layouts, invalid-input recovery, RGB and matched profiles.                                           |
-| [Layout](./Layout.md)                   |     6 | Preset layouts, docking, dynamic layout mappings and context-aware menus.                                                       |
-| [LoadingFiles](./LoadingFiles.md)       |     9 | Fixture size, open/append, invalid-file recovery, and FITS/HDF5/CASA metadata and rendering.                                    |
-| [MomentMap](./MomentMap.md)             |    41 | Moment generator data, controls, lifecycle and failure recovery.                                                                |
-| [OnlineDataQuery](./OnlineDataQuery.md) |     1 | Query failure/retry and catalog overlay rendering.                                                                              |
-| [Profilers](./Profilers.md)             |    13 | Spatial and spectral profiles, formatting, smoothing, matching and viewer connection.                                           |
-| [PVImage](./PVImage.md)                 |    22 | PV generator validation, output, preview and cancellation.                                                                      |
-| [Regions](./Regions.md)                 |     5 | All region shapes, CRTF/DS9 load/save, spatial matching, styling and title edits, Region List actions, and profiler connection. |
-| [Snippets](./Snippets.md)               |     6 | Code Snippets workflows that create or modify image products.                                                                   |
-| [Statistics](./Statistics.md)           |     2 | Statistics for regions across images and Stokes planes.                                                                         |
-| [Stokes](./Stokes.md)                   |     3 | Stokes cube assembly and analysis widget controls.                                                                              |
-| [VectorOverlay](./VectorOverlay.md)     |     2 | Vector configuration, rendering, invalid sources and clearing.                                                                  |
-| [Workspace](./Workspace.md)             |    32 | Workspace v2 image/catalog persistence, plots, selection, online queries, loading guards, concurrent restores and failures.     |
+| Plan                                        | Cases | Focus                                                                                                                                                                |
+| ------------------------------------------- | ----: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Animator](./Animator.md)                   |     5 | Channel and polarization navigation, spectral matching, playback modes and viewer/profile synchronization.                                                           |
+| [BackendConnection](./BackendConnection.md) |     3 | Retry, session restoration, interrupted generation and failed reconnect recovery with viewer/profile RGB and PNG checks.                                             |
+| [Catalog](./Catalog.md)                     |    16 | Local catalog table, overlay, plot, coordinate and styling behavior.                                                                                                 |
+| [ChannelMap](./ChannelMap.md)               |     4 | Channel-map empty state, controls, image panels and selection synchronization.                                                                                       |
+| [Contours](./Contours.md)                   |     8 | Generators, scaling, Apply/Clear recovery, styling, spatial and spectral matching together, histogram and smoothing.                                                 |
+| [CursorInfo](./CursorInfo.md)               |     1 | Cursor values and coordinates across viewer, widget and profilers.                                                                                                   |
+| [Histogram](./Histogram.md)                 |     3 | Channel-dependent histogram and pixel-bound validation.                                                                                                              |
+| [ImageFitting](./ImageFitting.md)           |     2 | Fit validation and derived model/residual images.                                                                                                                    |
+| [ImageLayer](./ImageLayer.md)               |     6 | Layer matching, WCS alignment and reordering.                                                                                                                        |
+| [ImageViewer](./ImageViewer.md)             |    29 | Viewer controls, settings, layouts, invalid-input recovery, RGB and matched profiles.                                                                                |
+| [Layout](./Layout.md)                       |     8 | Preset layouts, docking, floating window order, dynamic layout mappings and context-aware menus.                                                                     |
+| [LoadingFiles](./LoadingFiles.md)           |    15 | Fixture size, open/append, invalid-file recovery, and FITS/HDF5/CASA metadata and rendering.                                                                         |
+| [MomentMap](./MomentMap.md)                 |    41 | Moment generator data, controls, lifecycle and failure recovery.                                                                                                     |
+| [OnlineDataQuery](./OnlineDataQuery.md)     |     7 | SIMBAD/VizieR catalog and HiPS image queries, failure/retry, rendered RGB and profile checks, search radius, and filtering, sorting and selecting an online catalog. |
+| [Preferences](./Preferences.md)             |    18 | All preference tabs, resets, reloads, inherited defaults, RGB/PNG checks, validation, and save failure recovery.                                                     |
+| [Profilers](./Profilers.md)                 |    27 | Spatial and spectral profiles, formatting, smoothing, matching and viewer connection.                                                                                |
+| [PVImage](./PVImage.md)                     |    25 | PV generator validation, output, preview and cancellation.                                                                                                           |
+| [Regions](./Regions.md)                     |     9 | All regions and annotations, group styling, CRTF/DS9 files, matching, Region List and profiler interactions.                                                         |
+| [Snippets](./Snippets.md)                   |     6 | Code Snippets workflows that create or modify image products.                                                                                                        |
+| [Statistics](./Statistics.md)               |     2 | Statistics for regions across images and Stokes planes.                                                                                                              |
+| [Stokes](./Stokes.md)                       |    13 | Stokes cube assembly and analysis widget controls.                                                                                                                   |
+| [VectorOverlay](./VectorOverlay.md)         |     2 | Vector configuration, rendering, invalid sources and clearing.                                                                                                       |
+| [Workspace](./Workspace.md)                 |   102 | Workspace v2 image/catalog persistence, plots, selection, online queries, loading guards, concurrent restores and failures.                                          |
 
 ## Coverage notes
 
-- The 197-case count is collection output, not a passing-test count. Chromium is the only enabled browser in `playwright.config.mjs`.
+- The 397-case count is collection output, not a passing-test count. Chromium is the only enabled browser in `playwright.config.mjs`.
 - Coverage targets selected functional workflows and recovery paths described in the linked plans. It does not establish exhaustive coverage of every CARTA widget or dialog control, and it does not measure performance.
 - Visual checks are targeted: selected viewer and profiler outputs use reviewed PNG snapshots or direct pixel/RGB assertions. Other cases rely on UI state or data assertions, so a snapshot does not imply that every visible property is compared.
 - Three Moment Map cases are annotated with `test.fail()` to track known defects: generation with no selected moments, the rest-frequency reset control remaining enabled, and a missing warning for malformed generated-image acknowledgments. Check the Playwright report to see how those cases behave in a given run.
+- The Regions spec has one executed expected failure for text annotations appearing in the spectral profiler region menu despite the backend rejecting annotations as data regions.
+- Preferences has one executed expected failure for the PV preview limit changing from 750 MB to 2 GB when switching units back to GB. Preference persistence in that spec uses a per-page mock database; image and catalog operations use the real backend.
 - Each plan records the checks present in the current spec; neither the plans nor test collection indicate that a suite has passed.
+
+## Frontend unit-test boundary
+
+Reviewed against the frontend configured in `setting.env`, `carta-frontend/src`. Unit tests own numeric sorting permutations (`components/Dialogs/FileBrowser/FileListTable/FileListTableComponent.test.ts`), coordinate syntax/unit combinations (`utilities/catalog/coordinateFormat.matrix.test.ts`), radius/diameter arithmetic (`stores/Catalog/CatalogDisplayStore.test.ts`) and channel bounds (`stores/ChannelMapStore/ChannelMapStore.test.ts`). The corresponding E2E cases retain representative UI wiring, file/backend integration, failure recovery, rendered RGB and PNG checks. Actual downloads, widget interactions and WCS/rendering checks remain E2E responsibilities even when unit tests cover their underlying helpers. Recheck this boundary when changing the configured frontend.

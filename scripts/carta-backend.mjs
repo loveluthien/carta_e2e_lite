@@ -24,6 +24,7 @@ if (!backendDirectory || !frontendDirectory) {
 
 const cartaUrl = `http://localhost:${cartaPort}`;
 const backendExecutable = path.join(backendDirectory, 'carta_backend');
+const backendLogPath = path.join(projectRoot, 'backend.log');
 const backendArguments = [
     fixtureDirectory,
     '--top_level_folder',
@@ -55,7 +56,7 @@ const backendCommandArguments = supervise
     : backendArguments;
 const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 const cartaBackendServer = {
-    command: [backendCommand, ...backendCommandArguments].map(quote).join(' '),
+    command: `${[backendCommand, ...backendCommandArguments].map(quote).join(' ')} > ${quote(backendLogPath)} 2>&1`,
     url: `${cartaUrl}/`,
     reuseExistingServer: true,
     stdout: 'pipe',
@@ -67,6 +68,7 @@ export {
     backendCommand,
     backendCommandArguments,
     backendExecutable,
+    backendLogPath,
     cartaBackendServer,
     cartaPort,
     cartaUrl,

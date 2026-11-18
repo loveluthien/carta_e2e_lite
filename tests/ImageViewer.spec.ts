@@ -5,7 +5,7 @@ import {
     type Locator,
     type Page,
 } from '@playwright/test';
-import { PlaywrightDevPage } from '../utilities';
+import { PlaywrightDevPage, pixel } from '../utilities';
 
 const test = base.extend<{
     carta: PlaywrightDevPage;
@@ -57,6 +57,32 @@ async function settleViewer(viewer: Locator) {
     );
 }
 
+async function snapshotViewer(
+    viewer: Locator,
+    name: string,
+    options: { maxDiffPixelRatio?: number } = {},
+) {
+    const page = viewer.page();
+    const settings = page.locator('.image-view-settings');
+    const restoreSettings = await settings.isVisible();
+    const selectedTab = restoreSettings
+        ? await settings.getByRole('tab', { selected: true }).innerText()
+        : undefined;
+    const carta = new PlaywrightDevPage(page);
+    if (restoreSettings) {
+        await carta.closeWidget('image-view-floating-settings');
+        await settleViewer(page.getByTestId('viewer-div'));
+    }
+    await expect(settings).toBeHidden();
+    await expect(viewer).toHaveScreenshot(name, options);
+    if (restoreSettings) {
+        await page.getByTestId('image-view-header-settings-button').click();
+        await settings
+            .getByRole('tab', { name: selectedTab!, exact: true })
+            .click();
+    }
+}
+
 async function useSinglePanel(page: Page) {
     await page.evaluate(async () => {
         const app = (window as any).app;
@@ -103,7 +129,7 @@ test.describe('Image Viewer Controls', () => {
             await page.getByRole('menuitem', { name: label }).click();
             const download = await downloadPromise;
             expect(download.suggestedFilename()).toMatch(
-                /^cube\.fits-image-.*\.png$/,
+                /^cube\.fits-image-\d{4}(?:-\d{2}){5}\.png$/,
             );
             const savedPath = testInfo.outputPath(`export-${index}.png`);
             await download.saveAs(savedPath);
@@ -254,7 +280,7 @@ test.describe('Image Viewer Controls', () => {
         ).toHaveScreenshot('image-viewer-matched-spectral-profile.png');
         await carta.closeWidget('spectral-profiler');
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot('image-viewer-matched.png');
+        await snapshotViewer(viewerCanvas, 'image-viewer-matched.png');
         await choose('None');
         await expect.poll(state).toEqual({ spatial: null, spectral: null });
     });
@@ -302,7 +328,7 @@ test.describe('Image Viewer Controls', () => {
         expect(width).toBeGreaterThan(0);
         expect(height).toBeGreaterThan(0);
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot('image-viewer-ruler.png');
+        await snapshotViewer(viewerCanvas, 'image-viewer-ruler.png');
     });
 
     test('Raster RGB and invalid beam width', async ({
@@ -358,9 +384,7 @@ test.describe('Image Viewer Controls', () => {
         await expect.poll(beamWidth).toBe(2);
         await carta.closeWidget('image-view-floating-settings');
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
-            'image-viewer-beam-width.png',
-        );
+        await snapshotViewer(viewerCanvas, 'image-viewer-beam-width.png');
     });
     test('Empty viewer controls recover after loading an image', async ({
         page,
@@ -385,7 +409,7 @@ test.describe('Image Viewer Controls', () => {
             page.getByRole('tab', { name: 'Conversion', exact: true }),
         ).toBeDisabled();
         await carta.closeWidget('image-view-floating-settings');
-        await expect(viewerCanvas).toHaveScreenshot('image-viewer-empty.png');
+        await snapshotViewer(viewerCanvas, 'image-viewer-empty.png');
 
         await carta.loadImage('single.fits');
         await viewerCanvas.hover();
@@ -406,9 +430,7 @@ test.describe('Image Viewer Controls', () => {
         ).toBeDisabled();
         await carta.closeWidget('image-view-floating-settings');
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
-            'image-viewer-empty-recovered.png',
-        );
+        await snapshotViewer(viewerCanvas, 'image-viewer-empty-recovered.png');
     });
 
     test('Pan and zoom edits, invalid sizes, and offset toolbar buttons', async ({
@@ -510,9 +532,7 @@ test.describe('Image Viewer Controls', () => {
         expect(red).toBeGreaterThan(0);
         expect(red).toBeLessThan(255);
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
-            'image-viewer-pan-zoom-edited.png',
-        );
+        await snapshotViewer(viewerCanvas, 'image-viewer-pan-zoom-edited.png');
 
         await viewerCanvas.hover();
         await page.getByTestId('overlay-coordinate-button').click();
@@ -548,9 +568,7 @@ test.describe('Image Viewer Controls', () => {
             .toEqual(validGeometry.center);
         await page.keyboard.press('Escape');
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
-            'image-viewer-offset-pole.png',
-        );
+        await snapshotViewer(viewerCanvas, 'image-viewer-offset-pole.png');
         await viewerCanvas.hover();
         await page.getByTestId('overlay-coordinate-button').click();
         await offset.uncheck({ force: true });
@@ -662,7 +680,8 @@ test.describe('Image Viewer Controls', () => {
             await expect(size).toBeEnabled();
             await carta.closeWidget('image-view-floating-settings');
             await settleViewer(viewerCanvas);
-            await expect(viewerCanvas).toHaveScreenshot(
+            await snapshotViewer(
+                viewerCanvas,
                 `image-viewer-${section}-${fontProperty}.png`,
             );
         }
@@ -731,9 +750,7 @@ test.describe('Image Viewer Controls', () => {
         ).toBeDisabled();
         await carta.closeWidget('image-view-floating-settings');
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
-            'image-viewer-colorbar-hidden.png',
-        );
+        await snapshotViewer(viewerCanvas, 'image-viewer-colorbar-hidden.png');
         await page.getByTestId('image-view-header-settings-button').click();
         await page.getByRole('tab', { name: 'Colorbar', exact: true }).click();
         await settingsField(panel, /^Visible$/)
@@ -746,9 +763,7 @@ test.describe('Image Viewer Controls', () => {
         );
         await expect(page.locator('.colorbar-info')).toBeVisible();
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
-            'image-viewer-colorbar-bottom.png',
-        );
+        await snapshotViewer(viewerCanvas, 'image-viewer-colorbar-bottom.png');
         await page.getByTestId('image-view-header-settings-button').click();
         await page.getByRole('tab', { name: 'Colorbar', exact: true }).click();
         await settingsField(panel, /^Interactive$/)
@@ -812,9 +827,7 @@ test.describe('Image Viewer Controls', () => {
         ]);
         await carta.closeWidget('image-view-floating-settings');
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
-            'image-viewer-beam-per-image.png',
-        );
+        await snapshotViewer(viewerCanvas, 'image-viewer-beam-per-image.png');
     });
 
     test('Multi-panel pages preserve selection and stop at both boundaries', async ({
@@ -850,7 +863,8 @@ test.describe('Image Viewer Controls', () => {
         await expect(previous).toBeDisabled();
         await expect(next).toBeEnabled();
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
+        await snapshotViewer(
+            viewerCanvas,
             'image-viewer-first-multi-panel-page.png',
         );
         await next.click();
@@ -868,7 +882,8 @@ test.describe('Image Viewer Controls', () => {
             )
             .toBe(255);
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
+        await snapshotViewer(
+            viewerCanvas,
             'image-viewer-last-multi-panel-page.png',
         );
     });
@@ -990,7 +1005,7 @@ test.describe('Image Viewer', () => {
             - img
         `);
 
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'HD163296_13CO_2-1_subimage_viewer.png',
         );
@@ -1006,7 +1021,7 @@ test.describe('Image Viewer', () => {
         await expect(page.getByTestId('image-view-header-title')).toContainText(
             'M17_SWex.fits',
         );
-        await carta.screenShot(viewerCanvas, 'M17_SWex_viewer.png');
+        await snapshotViewer(viewerCanvas, 'M17_SWex_viewer.png');
         await page.getByTestId('image-view-header-next-page-button').click();
         await expect(page.getByTestId('image-view-header-title')).toContainText(
             'HD163296_13CO_2-1_subimage.fits',
@@ -1027,7 +1042,8 @@ test.describe('Image Viewer', () => {
 
         await page.getByTestId('image-view-header-maximize-button').click();
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
+        await snapshotViewer(
+            viewerCanvas,
             'M17_SWex_viewer_multipanel_maximized.png',
         );
         await carta.screenShot(
@@ -1118,7 +1134,7 @@ test.describe('Image Viewer', () => {
             sourcePosition: { x: 250, y: 200 },
             targetPosition: { x: 400, y: 300 },
         });
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_toolbar_region_creating_ellipse.png',
         );
@@ -1135,7 +1151,7 @@ test.describe('Image Viewer', () => {
             sourcePosition: { x: 500, y: 300 },
             targetPosition: { x: 200, y: 200 },
         });
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_toolbar_moving.png',
         );
@@ -1147,25 +1163,25 @@ test.describe('Image Viewer', () => {
         await page.getByTestId('zoom-in-button').click();
         await page.getByTestId('zoom-in-button').click();
         await expect.poll(zoomLevel).toBeCloseTo(fitZoom * 4, 6);
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_toolbar_zoom_in.png',
         );
         await page.getByTestId('zoom-out-button').click();
         await expect.poll(zoomLevel).toBeCloseTo(fitZoom * 2, 6);
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_toolbar_zoom_out.png',
         );
         await page.getByTestId('zoom-to-1x-fit-button').click();
         await expect.poll(zoomLevel).toBe(1);
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_toolbar_zoom_1x.png',
         );
         await page.getByTestId('zoom-to-fit-button').click();
         await expect.poll(zoomLevel).toBeCloseTo(fitZoom, 6);
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_toolbar_zoom_fit.png',
         );
@@ -1177,7 +1193,7 @@ test.describe('Image Viewer', () => {
                 ),
             )
             .toBe(true);
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_toolbar_grid_on.png',
         );
@@ -1189,7 +1205,7 @@ test.describe('Image Viewer', () => {
                 ),
             )
             .toBe(true);
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_toolbar_label_off.png',
         );
@@ -1210,7 +1226,7 @@ test.describe('Image Viewer', () => {
         `);
         await page.getByRole('menuitem', { name: 'GAL' }).click();
         await page.getByTestId('toggle-labels-button').click();
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_toolbar_coordinate_galactic.png',
         );
@@ -1364,7 +1380,8 @@ test.describe('Image Viewer', () => {
             .toBeCloseTo(10, 6);
         await carta.closeWidget('image-view-floating-settings');
         await expect(page.locator('.image-view-settings')).toBeHidden();
-        await expect(viewerCanvas).toHaveScreenshot(
+        await snapshotViewer(
+            viewerCanvas,
             'M17_SWex_viewer_settings_offset_galactic.png',
             { maxDiffPixelRatio: 0.02 },
         );
@@ -1378,7 +1395,8 @@ test.describe('Image Viewer', () => {
         await expect(offsetY).toHaveValue(await centerY.inputValue());
         await carta.closeWidget('image-view-floating-settings');
         await expect(page.locator('.image-view-settings')).toBeHidden();
-        await expect(viewerCanvas).toHaveScreenshot(
+        await snapshotViewer(
+            viewerCanvas,
             'M17_SWex_viewer_settings_de_offset_galactic.png',
             { maxDiffPixelRatio: 0.02 },
         );
@@ -1505,7 +1523,7 @@ test.describe('Image Viewer', () => {
         await settingsField(global, /^Multi-panel mode$/)
             .getByRole('combobox')
             .selectOption('fixed');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_fixed_multi_panel_2x2.png',
         );
@@ -1518,7 +1536,7 @@ test.describe('Image Viewer', () => {
         await expect(
             page.getByRole('spinbutton', { name: 'Columns' }),
         ).toHaveValue('3');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_fixed_multi_panel_2x3.png',
         );
@@ -1530,7 +1548,7 @@ test.describe('Image Viewer', () => {
         await expect(
             page.getByRole('spinbutton', { name: 'Rows' }),
         ).toHaveValue('1');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_fixed_multi_panel_1x3.png',
         );
@@ -1539,7 +1557,7 @@ test.describe('Image Viewer', () => {
             .getByRole('button')
             .click();
         await page.locator('li:nth-child(4) > .bp6-menu-item').click();
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_fixed_multi_panel_1x3_color.png',
         );
@@ -1550,7 +1568,7 @@ test.describe('Image Viewer', () => {
         await settingsField(global, /^Multi-panel mode$/)
             .getByRole('combobox')
             .selectOption('dynamic');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_fixed_multi_panel_interior_label.png',
         );
@@ -1558,7 +1576,7 @@ test.describe('Image Viewer', () => {
         await settingsField(global, /^Coordinate system$/)
             .getByRole('combobox')
             .selectOption('ECLIPTIC');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_fixed_multi_panel_coord_ecliptic.png',
         );
@@ -1621,7 +1639,7 @@ test.describe('Image Viewer', () => {
           - checkbox
           `);
 
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_title_on.png',
         );
@@ -1638,7 +1656,7 @@ test.describe('Image Viewer', () => {
             .getByRole('button')
             .click();
         await page.locator('li:nth-child(3) > .bp6-menu-item').click();
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_custom_title.png',
         );
@@ -1675,7 +1693,7 @@ test.describe('Image Viewer', () => {
         await settingsField(ticks, /^Draw on all edges$/)
             .getByRole('checkbox')
             .click({ force: true });
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_ticks_all_edges_off.png',
         );
@@ -1690,7 +1708,7 @@ test.describe('Image Viewer', () => {
             .getByRole('spinbutton', { name: 'Density' })
             .nth(1)
             .fill('2');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_ticks_custom_density.png',
         );
@@ -1701,7 +1719,8 @@ test.describe('Image Viewer', () => {
             .getByRole('button')
             .click();
         await page.locator('li:nth-child(2) > .bp6-menu-item').click();
-        await expect(viewerCanvas).toHaveScreenshot(
+        await snapshotViewer(
+            viewerCanvas,
             'M17_SWex_viewer_settings_ticks_custom_color.png',
             { maxDiffPixelRatio: 0.02 },
         );
@@ -1715,7 +1734,7 @@ test.describe('Image Viewer', () => {
             .filter({ hasText: 'Major length (%)' })
             .getByRole('button', { name: 'decrement' })
             .click();
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_ticks_custom_width.png',
         );
@@ -1759,10 +1778,7 @@ test.describe('Image Viewer', () => {
         await settingsField(grids, /^WCS grid$/)
             .getByRole('checkbox')
             .click({ force: true });
-        await carta.screenShot(
-            viewerCanvas,
-            'M17_SWex_viewer_settings_grid.png',
-        );
+        await snapshotViewer(viewerCanvas, 'M17_SWex_viewer_settings_grid.png');
 
         await settingsField(grids, /^Custom color$/)
             .getByRole('checkbox')
@@ -1784,7 +1800,7 @@ test.describe('Image Viewer', () => {
         await expect(
             page.getByTestId('image-view-settings-grid-width-input'),
         ).toHaveValue('2');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_grid_color.png',
         );
@@ -1795,7 +1811,7 @@ test.describe('Image Viewer', () => {
             .click({ force: true });
         await grids.getByRole('spinbutton', { name: 'Gap' }).nth(0).fill('100');
         await grids.getByRole('spinbutton', { name: 'Gap' }).nth(1).fill('50');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_grid_gap.png',
         );
@@ -1815,7 +1831,7 @@ test.describe('Image Viewer', () => {
             .nth(8)
             .click();
         await carta.setZoom(0, 25);
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_pixel_grid.png',
         );
@@ -1867,7 +1883,7 @@ test.describe('Image Viewer', () => {
 
         await carta.closeWidget('image-view-floating-settings');
         await settleViewer(viewerCanvas);
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_border.png',
         );
@@ -1920,10 +1936,7 @@ test.describe('Image Viewer', () => {
 
         await carta.closeWidget('image-view-floating-settings');
         await settleViewer(viewerCanvas);
-        await carta.screenShot(
-            viewerCanvas,
-            'M17_SWex_viewer_settings_axes.png',
-        );
+        await snapshotViewer(viewerCanvas, 'M17_SWex_viewer_settings_axes.png');
     });
 
     test('Image viewer settings: numbers and labels', async ({
@@ -1994,7 +2007,8 @@ test.describe('Image Viewer', () => {
             page.getByRole('spinbutton', { name: 'Precision' }),
         ).toHaveValue('2');
 
-        await expect(viewerCanvas).toHaveScreenshot(
+        await snapshotViewer(
+            viewerCanvas,
             'M17_SWex_viewer_settings_numbers.png',
             { maxDiffPixelRatio: 0.02 },
         );
@@ -2041,7 +2055,7 @@ test.describe('Image Viewer', () => {
             .click();
         await page.locator('li:nth-child(2) > .bp6-menu-item').click();
 
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_labels.png',
         );
@@ -2194,7 +2208,8 @@ test.describe('Image Viewer', () => {
         });
         await carta.closeWidget('image-view-floating-settings');
         await settleViewer(viewerCanvas);
-        await expect(viewerCanvas).toHaveScreenshot(
+        await snapshotViewer(
+            viewerCanvas,
             'M17_SWex_viewer_settings_colorbar_position.png',
             { maxDiffPixelRatio: 0.02 },
         );
@@ -2320,7 +2335,12 @@ test.describe('Image Viewer', () => {
         await settingsField(beam, /^Color$/)
             .getByRole('button')
             .click();
-        await page.locator('li:nth-child(17) > .bp6-menu-item').click();
+        await page
+            .getByRole('menuitem')
+            .filter({
+                has: page.locator('.dropdown-color[style*="rgb(37, 42, 49)"]'),
+            })
+            .click();
         await settingsField(beam, /^Type$/)
             .getByRole('combobox')
             .selectOption('solid');
@@ -2328,15 +2348,58 @@ test.describe('Image Viewer', () => {
         await page.getByRole('spinbutton', { name: 'Width' }).fill('5');
         await page.getByRole('spinbutton', { name: 'Position (X)' }).fill('10');
         await page.getByRole('spinbutton', { name: 'Position (Y)' }).fill('30');
-        await carta.screenShot(
-            viewerCanvas,
-            'M17_SWex_viewer_settings_beam.png',
-        );
+        await page
+            .getByRole('spinbutton', { name: 'Position (Y)' })
+            .press('Tab');
+        await expect
+            .poll(() =>
+                page.evaluate(() => {
+                    const settings = (window as any).app.activeFrame
+                        .overlayBeamSettings;
+                    return {
+                        visible: settings.isVisible,
+                        type: settings.type,
+                        width: settings.width,
+                        x: settings.shiftX,
+                        y: settings.shiftY,
+                    };
+                }),
+            )
+            .toEqual({ visible: true, type: 'solid', width: 5, x: 10, y: 30 });
+        const beamPixels = () =>
+            viewerCanvas
+                .locator('.beam-profile-stage canvas')
+                .evaluate((canvas: HTMLCanvasElement) => {
+                    const pixels = canvas
+                        .getContext('2d')!
+                        .getImageData(0, 0, canvas.width, canvas.height).data;
+                    let count = 0;
+                    for (let offset = 0; offset < pixels.length; offset += 4) {
+                        if (
+                            pixels[offset] === 37 &&
+                            pixels[offset + 1] === 42 &&
+                            pixels[offset + 2] === 49 &&
+                            pixels[offset + 3] === 255
+                        )
+                            count++;
+                    }
+                    return count;
+                });
+        await expect.poll(beamPixels).toBeGreaterThan(0);
+        await settleViewer(viewerCanvas);
+        await snapshotViewer(viewerCanvas, 'M17_SWex_viewer_settings_beam.png');
 
         await settingsField(beam, /^Visible$/)
             .getByRole('checkbox')
             .click({ force: true });
-        await carta.screenShot(
+        await expect(
+            settingsField(beam, /^Visible$/).getByRole('checkbox'),
+        ).not.toBeChecked();
+        await expect(
+            viewerCanvas.locator('.beam-profile-stage canvas'),
+        ).toHaveCount(0);
+        await settleViewer(viewerCanvas);
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_viewer_settings_no_beam.png',
         );
@@ -2394,13 +2457,13 @@ test.describe('Image Viewer', () => {
         await page.getByRole('button', { name: 'Linear' }).click();
         await page.getByRole('menuitem', { name: 'Log' }).click();
         await page.getByTestId('clip-button-99.99').click();
-        await carta.screenShot(viewerCanvas, 'M17_SWex_channel8_log_99.99.png');
+        await snapshotViewer(viewerCanvas, 'M17_SWex_channel8_log_99.99.png');
         await page.getByTestId('clip-button-99').click();
-        await carta.screenShot(viewerCanvas, 'M17_SWex_channel8_log_99.png');
+        await snapshotViewer(viewerCanvas, 'M17_SWex_channel8_log_99.png');
         await settingsField(renderConfigContent, /^Alpha/)
             .getByRole('spinbutton')
             .fill('100');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_channel8_log_99_alpha100.png',
         );
@@ -2411,28 +2474,28 @@ test.describe('Image Viewer', () => {
 
         await page.getByRole('button', { name: 'Log' }).click();
         await page.getByRole('menuitem', { name: 'Square root' }).click();
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_channel8_square_root_99.png',
         );
         await settingsField(renderConfigContent, /^Invert colormap$/)
             .getByRole('checkbox')
             .click({ force: true });
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_channel8_square_root_99_invert.png',
         );
 
         await page.getByRole('button', { name: 'Square root' }).click();
         await page.getByRole('menuitem', { name: 'Squared' }).click();
-        await carta.screenShot(viewerCanvas, 'M17_SWex_channel8_square_99.png');
+        await snapshotViewer(viewerCanvas, 'M17_SWex_channel8_square_99.png');
         await selectColormap('cubehelix');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_channel8_square_99_cubehelix.png',
         );
         await selectColormap('gnuplot2');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_channel8_square_99_gnuplot2.png',
         );
@@ -2441,7 +2504,7 @@ test.describe('Image Viewer', () => {
             'gnuplot2_colorbar.png',
         );
         await selectColormap('custom');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_channel8_square_99_custom.png',
         );
@@ -2457,7 +2520,7 @@ test.describe('Image Viewer', () => {
         await gammaInput.press('Enter');
 
         await selectColormap('seismic');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_channel8_gamma_99_gamma_1.5_seismic.png',
         );
@@ -2480,7 +2543,7 @@ test.describe('Image Viewer', () => {
             page.locator('.bias-contrast-stage > .konvajs-content > canvas'),
             'bias.png',
         );
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_channel8_gamma_99.99_gamma_1.5_seismic_bias.png',
         );
@@ -2514,9 +2577,796 @@ test.describe('Image Viewer', () => {
         await settingsField(renderConfigContent, /^Alpha/)
             .getByRole('spinbutton')
             .fill('10');
-        await carta.screenShot(
+        await snapshotViewer(
             viewerCanvas,
             'M17_SWex_channel8_power_99.5_alpha_10_gist_stern.png',
         );
     });
 });
+
+async function axisPixelRgb(page: Page, x: number, y: number) {
+    return page
+        .locator('#raster-canvas')
+        .first()
+        .evaluate(
+            (canvas: HTMLCanvasElement, point) => {
+                const view = (window as any).app.activeFrame.requiredFrameView;
+                const px = Math.floor(
+                    ((point.x - view.xMin) / (view.xMax - view.xMin)) *
+                        canvas.width,
+                );
+                const py = Math.floor(
+                    ((view.yMax - point.y) / (view.yMax - view.yMin)) *
+                        canvas.height,
+                );
+                return Array.from(
+                    canvas.getContext('2d')!.getImageData(px, py, 1, 1).data,
+                );
+            },
+            { x, y },
+        );
+}
+
+// PR #2853: exercise DOM events and canvas rendering beyond the zoom unit tests.
+test.describe('Independent axis zoom', () => {
+    for (const kind of ['pv', 'swapped'] as const) {
+        test(`${kind}: axis controls, wheel, size edits and resets`, async ({
+            page,
+            carta,
+            viewerCanvas,
+        }) => {
+            await carta.loadImage(`wcs-${kind}-clean.fits`);
+            await useSinglePanel(page);
+            const geometry = () =>
+                page.evaluate(() => {
+                    const frame = (window as any).app.activeFrame;
+                    return {
+                        zoom: { ...frame.effectiveZoomLevel },
+                        axis: frame.zoomAxis,
+                        center: { ...frame.center },
+                        size: { ...frame.fovSize },
+                    };
+                });
+            await viewerCanvas.hover();
+            const selector = page.getByTestId('pv-zoom-axis-button');
+            await expect(selector).toBeVisible();
+            expect((await geometry()).axis).toBe(kind === 'pv' ? 'y' : 'x');
+            const fit = await geometry();
+            const sampleX = kind === 'swapped' ? 2 : 8;
+            const expectedValue = await pixel(page, sampleX, 8);
+            expect(Number.isFinite(expectedValue)).toBe(true);
+            for (const axis of ['x', 'y'] as const) {
+                await selector.click();
+                await page.getByTestId(`pv-zoom-axis-${axis}`).click();
+                await expect
+                    .poll(() => geometry().then((g) => g.axis))
+                    .toBe(axis);
+                const before = await geometry();
+                await page.getByTestId('zoom-in-button').click();
+                await expect
+                    .poll(() => geometry().then((g) => g.zoom))
+                    .toEqual({
+                        x: before.zoom.x * (axis === 'x' ? 2 : 1),
+                        y: before.zoom.y * (axis === 'y' ? 2 : 1),
+                    });
+                await page.getByTestId('zoom-out-button').click();
+                await expect
+                    .poll(() => geometry().then((g) => g.zoom))
+                    .toEqual(before.zoom);
+            }
+            const stage = viewerCanvas.locator('.region-stage canvas').first();
+            await stage.hover({ position: { x: 200, y: 200 } });
+            await page.mouse.wheel(0, -100);
+            await expect
+                .poll(() => geometry().then((g) => g.zoom.y))
+                .toBeGreaterThan(fit.zoom.y);
+            expect((await geometry()).zoom.x).toBe(fit.zoom.x);
+            expect((await geometry()).center.x).toBeCloseTo(fit.center.x, 8);
+            const wheel = await geometry();
+            await page.keyboard.down('Shift');
+            try {
+                await page.mouse.wheel(0, -200);
+            } finally {
+                await page.keyboard.up('Shift');
+            }
+            await expect
+                .poll(() => geometry().then((g) => g.zoom.x))
+                .toBeGreaterThan(wheel.zoom.x);
+            expect((await geometry()).zoom.y).toBe(wheel.zoom.y);
+            expect((await geometry()).center.y).toBeCloseTo(wheel.center.y, 8);
+            const beforePan = await geometry();
+            await stage.hover({ position: { x: 200, y: 200 } });
+            const bounds = (await stage.boundingBox())!;
+            await page.mouse.down({ button: 'middle' });
+            try {
+                await page.mouse.move(bounds.x + 220, bounds.y + 210, {
+                    steps: 5,
+                });
+            } finally {
+                await page.mouse.up({ button: 'middle' });
+            }
+            await expect
+                .poll(() => geometry().then((g) => g.center.x))
+                .not.toBe(beforePan.center.x);
+            await expect
+                .poll(() => geometry().then((g) => g.center.y))
+                .not.toBe(beforePan.center.y);
+            expect((await geometry()).zoom).toEqual(beforePan.zoom);
+            expect(await pixel(page, sampleX, 8)).toBeCloseTo(expectedValue, 5);
+
+            // Clip the known positive fixture data to white, then invert to black.
+            // Sample an image coordinate after stretching to check canvas mapping.
+            await page.evaluate(() => {
+                const config = (window as any).app.activeFrame.renderConfig;
+                config.setColorMap('gray');
+                config.setScaling(0);
+                config.setCustomScale(-2, -1);
+                config.setInverted(false);
+            });
+            await expect
+                .poll(() => axisPixelRgb(page, kind === 'swapped' ? 2 : 8, 8))
+                .toEqual([255, 255, 255, 255]);
+            await page.evaluate(() =>
+                (window as any).app.activeFrame.renderConfig.setInverted(true),
+            );
+            await expect
+                .poll(() => axisPixelRgb(page, kind === 'swapped' ? 2 : 8, 8))
+                .toEqual([0, 0, 0, 255]);
+            await page.evaluate(async (kind) => {
+                const frame = (window as any).app.activeFrame;
+                frame.renderConfig.setInverted(false);
+                frame.renderConfig.setCustomScale(0, 2);
+                const region = await frame.regionSet.addRegionAsync(3, [
+                    { x: kind === 'swapped' ? 2 : 8, y: 8 },
+                    { x: kind === 'swapped' ? 1 : 4, y: 4 },
+                ]);
+                region.setColor('#FF0000');
+                region.setLineWidth(3);
+                region.setDashLength(0);
+                frame.contourConfig.setContourConfiguration(
+                    [kind === 'swapped' ? 1.1 : 1.3],
+                    0,
+                    1,
+                );
+                frame.contourConfig.setColor('#00FF00');
+                frame.contourConfig.setColormapEnabled(false);
+                frame.applyContours();
+            }, kind);
+            await expect
+                .poll(() =>
+                    page
+                        .locator('#contour-canvas')
+                        .first()
+                        .evaluate((canvas: HTMLCanvasElement) => {
+                            const pixels = canvas
+                                .getContext('2d')!
+                                .getImageData(
+                                    0,
+                                    0,
+                                    canvas.width,
+                                    canvas.height,
+                                ).data;
+                            let green = 0;
+                            for (let i = 0; i < pixels.length; i += 4)
+                                if (
+                                    pixels[i] === 0 &&
+                                    pixels[i + 1] === 255 &&
+                                    pixels[i + 2] === 0 &&
+                                    pixels[i + 3] > 0
+                                )
+                                    green++;
+                            return green;
+                        }),
+                )
+                .toBeGreaterThan(20);
+            // Check the four rectangle sides at their projected image coordinates.
+            await expect
+                .poll(() =>
+                    stage.evaluate((canvas: HTMLCanvasElement, kind) => {
+                        const view = (window as any).app.activeFrame
+                            .requiredFrameView;
+                        return [
+                            { x: kind === 'swapped' ? 1.5 : 6, y: 8 },
+                            { x: kind === 'swapped' ? 2.5 : 10, y: 8 },
+                            { x: kind === 'swapped' ? 2 : 8, y: 6 },
+                            { x: kind === 'swapped' ? 2 : 8, y: 10 },
+                        ].map((point) => {
+                            const x = Math.round(
+                                ((point.x - view.xMin) /
+                                    (view.xMax - view.xMin)) *
+                                    canvas.width,
+                            );
+                            const y = Math.round(
+                                ((view.yMax - point.y) /
+                                    (view.yMax - view.yMin)) *
+                                    canvas.height,
+                            );
+                            const pixels = canvas
+                                .getContext('2d')!
+                                .getImageData(x - 4, y - 4, 9, 9).data;
+                            for (let i = 0; i < pixels.length; i += 4)
+                                if (
+                                    pixels[i] > 240 &&
+                                    pixels[i + 1] < 20 &&
+                                    pixels[i + 2] < 20 &&
+                                    pixels[i + 3] > 0
+                                )
+                                    return true;
+                            return false;
+                        });
+                    }, kind),
+                )
+                .toEqual([true, true, true, true]);
+            await settleViewer(viewerCanvas);
+            await snapshotViewer(
+                viewerCanvas,
+                `${kind}-independent-axis-zoom.png`,
+            );
+
+            await viewerCanvas.hover();
+            await page.getByTestId('toolbar-region-moving-button').dblclick();
+            const pan = page.locator('.panel-pan-and-zoom');
+            await pan
+                .getByRole('radiogroup')
+                .getByText('Image', { exact: true })
+                .click();
+            for (const axis of ['x', 'y'] as const) {
+                const before = await geometry();
+                const input = settingsField(
+                    pan,
+                    new RegExp(`^Size \\(${axis.toUpperCase()}\\)`),
+                ).getByRole('spinbutton');
+                await input.fill('12');
+                await input.press('Enter');
+                await expect
+                    .poll(() => geometry().then((g) => g.size[axis]))
+                    .toBeCloseTo(12, 4);
+                const other = axis === 'x' ? 'y' : 'x';
+                expect((await geometry()).zoom[other]).toBeCloseTo(
+                    before.zoom[other],
+                    8,
+                );
+                const valid = await geometry();
+                for (const invalid of ['0', '-1', '']) {
+                    await input.fill(invalid);
+                    await input.press('Enter');
+                    await expect.poll(geometry).toEqual(valid);
+                }
+            }
+            await carta.closeWidget('image-view-floating-settings');
+            await viewerCanvas.hover();
+            await page.getByTestId('zoom-to-1x-fit-button').click();
+            await expect
+                .poll(() => geometry().then((g) => g.zoom))
+                .toEqual({ x: 1, y: 1 });
+            await page.getByTestId('zoom-to-fit-button').click();
+            await expect
+                .poll(() => geometry().then((g) => g.zoom))
+                .toEqual(fit.zoom);
+            await settleViewer(viewerCanvas);
+            await snapshotViewer(viewerCanvas, `${kind}-axis-zoom-reset.png`);
+        });
+    }
+
+    test('Regular images keep both axes coupled for wheel and Shift-wheel', async ({
+        page,
+        carta,
+        viewerCanvas,
+    }) => {
+        await carta.loadImage('cube.fits');
+        await useSinglePanel(page);
+        await viewerCanvas.hover();
+        await expect(page.getByTestId('pv-zoom-axis-button')).toHaveCount(0);
+        const zoom = () =>
+            page.evaluate(() => ({
+                ...(window as any).app.activeFrame.effectiveZoomLevel,
+            }));
+        const fittedZoom = await zoom();
+        await page.getByTestId('zoom-in-button').click();
+        await expect
+            .poll(zoom)
+            .toEqual({ x: fittedZoom.x * 2, y: fittedZoom.y * 2 });
+        await page.getByTestId('zoom-out-button').click();
+        await expect.poll(zoom).toEqual(fittedZoom);
+
+        await page.getByTestId('toolbar-region-moving-button').dblclick();
+        const pan = page.locator('.panel-pan-and-zoom');
+        await pan
+            .getByRole('radiogroup')
+            .getByText('Image', { exact: true })
+            .click();
+        for (const axis of ['X', 'Y']) {
+            const before = await zoom();
+            const size = settingsField(
+                pan,
+                new RegExp(`^Size \\(${axis}\\)`),
+            ).getByRole('spinbutton');
+            await size.fill(axis === 'X' ? '8' : '12');
+            await size.press('Enter');
+            await expect
+                .poll(() => zoom().then((value) => value.x))
+                .not.toBe(before.x);
+            const after = await zoom();
+            expect(after.x).toBe(after.y);
+        }
+        await carta.closeWidget('image-view-floating-settings');
+        await viewerCanvas.hover();
+        await page.getByTestId('zoom-to-fit-button').click();
+        await expect.poll(zoom).toEqual(fittedZoom);
+        await expect(page.getByTestId('pv-zoom-axis-button')).toHaveCount(0);
+        for (const shift of [false, true]) {
+            const before = await zoom();
+            await viewerCanvas.locator('.region-stage canvas').first().hover();
+            if (shift) await page.keyboard.down('Shift');
+            try {
+                await page.mouse.wheel(0, -100);
+            } finally {
+                if (shift) await page.keyboard.up('Shift');
+            }
+            await expect
+                .poll(() => zoom().then((g) => g.x))
+                .toBeGreaterThan(before.x);
+            const after = await zoom();
+            expect(after.x).toBe(after.y);
+        }
+        await page.evaluate(() => {
+            const config = (window as any).app.activeFrame.renderConfig;
+            config.setColorMap('gray');
+            config.setCustomScale(-2, -1);
+        });
+        await expect
+            .poll(() => axisPixelRgb(page, 8, 8))
+            .toEqual([255, 255, 255, 255]);
+        await page.evaluate(() =>
+            (window as any).app.activeFrame.renderConfig.setCustomScale(0, 2),
+        );
+        await settleViewer(viewerCanvas);
+        await snapshotViewer(viewerCanvas, 'regular-image-wheel-zoom.png');
+    });
+});
+
+test('Independent axis zoom: PNG export and workspace round trip', async ({
+    page,
+    carta,
+    viewerCanvas,
+}, testInfo) => {
+    // Isolate database writes while using the real workspace serializer/loader.
+    let saved: any;
+    const name = 'e2e-pv-axis-zoom';
+    await page.route('**/database/list/workspaces', (route) =>
+        route.fulfill({
+            json: {
+                success: true,
+                workspaces: saved ? [{ name, date: saved.date }] : [],
+            },
+        }),
+    );
+    await page.route(/\/database\/workspace(?:\/.*)?$/, async (route) => {
+        if (route.request().method() === 'PUT')
+            saved = route.request().postDataJSON().workspace;
+        await route.fulfill({ json: { success: true, workspace: saved } });
+    });
+    await carta.loadImage('wcs-pv-clean.fits');
+    await useSinglePanel(page);
+    await viewerCanvas.hover();
+    await page.getByTestId('zoom-in-button').click();
+    await page.getByTestId('pv-zoom-axis-button').click();
+    await page.getByTestId('pv-zoom-axis-x').click();
+    const state = () =>
+        page.evaluate(() => {
+            const f = (window as any).app.activeFrame;
+            return {
+                zoom: {
+                    x: f.effectiveZoomLevel.x / (window as any).app.imageRatio,
+                    y: f.effectiveZoomLevel.y / (window as any).app.imageRatio,
+                },
+                axis: f.zoomAxis,
+            };
+        });
+    const expected = await state();
+    expect(expected.zoom.x).not.toBe(expected.zoom.y);
+    const sizes: number[][] = [];
+    for (const [index, label] of ['High (200%)', 'Normal (100%)'].entries()) {
+        await viewerCanvas.hover();
+        await page.getByTestId('export-image-view-button').click();
+        const pending = page.waitForEvent('download');
+        await page.getByRole('menuitem', { name: label }).click();
+        const download = await pending;
+        const target = testInfo.outputPath(`pv-axis-export-${index}.png`);
+        await download.saveAs(target);
+        const png = await readFile(target);
+        expect(png.subarray(0, 8)).toEqual(
+            Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        );
+        sizes.push([png.readUInt32BE(16), png.readUInt32BE(20)]);
+        await viewerCanvas.hover();
+        await page.mouse.move(0, 0);
+        await expect.poll(state).toEqual(expected);
+        expect(png).toMatchSnapshot(`pv-axis-export-${index}.png`);
+    }
+    for (const dimension of [0, 1])
+        expect(
+            Math.abs(sizes[0][dimension] - 2 * sizes[1][dimension]),
+        ).toBeLessThanOrEqual(2);
+    await carta.selectMenuItem('File', 'Save Workspace');
+    const save = page.getByRole('dialog', {
+        name: 'Save Workspace',
+        exact: true,
+    });
+    await save.getByPlaceholder('Enter workspace name').fill(name);
+    await save.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(save).toBeHidden();
+    expect(saved.files[0]).toMatchObject({
+        axisZoomLevel: expected.zoom,
+        zoomAxis: expected.axis,
+    });
+    for (const variant of ['current', 'legacy', 'invalid']) {
+        if (variant === 'legacy') delete saved.files[0].axisZoomLevel;
+        if (variant === 'invalid')
+            saved.files[0].axisZoomLevel = { x: -1, y: 0 };
+        await viewerCanvas.hover();
+        await page.getByTestId('zoom-to-1x-fit-button').click();
+        await carta.selectMenuItem('File', 'Open Workspace');
+        const open = page.getByRole('dialog', {
+            name: 'Open Workspace',
+            exact: true,
+        });
+        await open.getByText(name, { exact: true }).first().click();
+        await open.getByRole('button', { name: 'Open', exact: true }).click();
+        await expect(open).toBeHidden();
+        const zoom =
+            variant === 'current'
+                ? expected.zoom
+                : { x: saved.files[0].zoomLevel, y: saved.files[0].zoomLevel };
+        await expect.poll(state).toEqual({ axis: expected.axis, zoom });
+        await expect
+            .poll(() => axisPixelRgb(page, 8, 8).then((rgb) => rgb[3]))
+            .toBe(255);
+        await settleViewer(viewerCanvas);
+        await snapshotViewer(viewerCanvas, `pv-axis-workspace-${variant}.png`);
+    }
+});
+
+test('WCS format round trip preserves numeric position and raster', async ({
+    page,
+    carta,
+    viewerCanvas,
+}) => {
+    await carta.loadImage('cube.fits');
+    await useSinglePanel(page);
+    await page.getByTestId('image-view-header-settings-button').click();
+    const pan = page.locator('.panel-pan-and-zoom');
+    await pan
+        .getByRole('radiogroup')
+        .getByText('Image', { exact: true })
+        .click();
+    for (const name of ['X Coordinate', 'Y Coordinate']) {
+        const input = pan.getByRole('spinbutton', { name, exact: true });
+        await input.fill('8');
+        await input.press('Enter');
+    }
+    await pan
+        .getByRole('radiogroup')
+        .getByText('World', { exact: true })
+        .click();
+    const geometry = () =>
+        page.evaluate(() => {
+            const frame = (window as any).app.activeFrame;
+            return {
+                center: { ...frame.center },
+                zoom: { ...frame.effectiveZoomLevel },
+            };
+        });
+    const original = await geometry();
+    const x = pan.getByRole('textbox', {
+        name: 'X WCS coordinate',
+        exact: true,
+    });
+    const y = pan.getByRole('textbox', {
+        name: 'Y WCS coordinate',
+        exact: true,
+    });
+    const numbers = page.getByRole('tabpanel', {
+        name: 'Numbers',
+        exact: true,
+    });
+    await page.getByRole('tab', { name: 'Numbers', exact: true }).click();
+    await settingsField(numbers, /^Custom format$/)
+        .getByRole('checkbox')
+        .check({ force: true });
+    // Independent SIN projection of pixel (8,8) from cube.fits header:
+    // CRPIX=(8,8), CRVAL=(180,-30), CDELT=(-0.001,0.001) degrees.
+    const expected = { x: 179.99884531109683, y: -29.998999994961665 };
+    let initialSexagesimal: string[];
+    const degrees = (value: string, hours: boolean) => {
+        const [whole, minutes, seconds] = value
+            .replace(/^[+-]/, '')
+            .split(':')
+            .map(Number);
+        return (
+            (value.startsWith('-') ? -1 : 1) *
+            (whole + minutes / 60 + seconds / 3600) *
+            (hours ? 15 : 1)
+        );
+    };
+    const visitReferencePixel = async (decimal: boolean) => {
+        await x.fill(decimal ? '180' : '12:00:00');
+        await x.press('Enter');
+        await y.fill(decimal ? '-30' : '-30:00:00');
+        await y.press('Enter');
+        await expect
+            .poll(() => geometry().then((value) => value.center.x))
+            .toBeCloseTo(7, 5);
+        await expect
+            .poll(() => geometry().then((value) => value.center.y))
+            .toBeCloseTo(7, 5);
+    };
+    for (const format of ['sexagesimal', 'degrees', 'restored'] as const) {
+        await page.getByRole('tab', { name: 'Numbers', exact: true }).click();
+        await settingsField(numbers, /^Format \(X\)$/)
+            .getByRole('combobox')
+            .selectOption(format === 'degrees' ? 'd' : 'hms');
+        await settingsField(numbers, /^Format \(Y\)$/)
+            .getByRole('combobox')
+            .selectOption(format === 'degrees' ? 'd' : 'dms');
+        await page
+            .getByRole('tab', { name: 'Pan and Zoom', exact: true })
+            .click();
+        if (format === 'degrees') {
+            await expect
+                .poll(() => x.inputValue().then(Number))
+                .toBeCloseTo(expected.x, 7);
+            await expect
+                .poll(() => y.inputValue().then(Number))
+                .toBeCloseTo(expected.y, 7);
+            // Submit equivalent world coordinates through the actual input path.
+            await visitReferencePixel(true);
+            await x.fill(String(expected.x));
+            await x.press('Enter');
+            await y.fill(String(expected.y));
+            await y.press('Enter');
+        } else {
+            await expect(x).toHaveValue(/^\d+:\d+:\d+(?:\.\d+)?$/);
+            await expect(y).toHaveValue(/^-\d+:\d+:\d+(?:\.\d+)?$/);
+            const values = [await x.inputValue(), await y.inputValue()];
+            expect(degrees(values[0], true)).toBeCloseTo(expected.x, 7);
+            expect(degrees(values[1], false)).toBeCloseTo(expected.y, 7);
+            if (format === 'sexagesimal') initialSexagesimal = values;
+            else
+                for (const index of [0, 1])
+                    expect(degrees(values[index], index === 0)).toBeCloseTo(
+                        degrees(initialSexagesimal![index], index === 0),
+                        9,
+                    );
+            await visitReferencePixel(false);
+            await x.fill(values[0]);
+            await x.press('Enter');
+            await y.fill(values[1]);
+            await y.press('Enter');
+        }
+        const validX = await x.inputValue();
+        await x.fill(format === 'degrees' ? 'invalid' : '12:xx:00');
+        await x.press('Tab');
+        if (format === 'degrees')
+            await expect
+                .poll(() => x.inputValue().then(Number))
+                .toBeCloseTo(expected.x, 7);
+        else
+            await expect
+                .poll(() =>
+                    x.inputValue().then((value) => degrees(value, true)),
+                )
+                .toBeCloseTo(degrees(validX, true), 9);
+        const after = await geometry();
+        expect(after.center.x).toBeCloseTo(original.center.x, 5);
+        expect(after.center.y).toBeCloseTo(original.center.y, 5);
+        expect(after.zoom).toEqual(original.zoom);
+        await page.evaluate(() => {
+            const config = (window as any).app.activeFrame.renderConfig;
+            config.setColorMap('gray');
+            config.setScaling(0);
+            config.setCustomScale(-2, -1);
+        });
+        await expect
+            .poll(() => axisPixelRgb(page, 8, 8))
+            .toEqual([255, 255, 255, 255]);
+        await page.evaluate(() =>
+            (window as any).app.activeFrame.renderConfig.setCustomScale(0, 2),
+        );
+        await carta.closeWidget('image-view-floating-settings');
+        expect(await pixel(page, 8, 8)).toBeCloseTo(1.5, 5);
+        const cursor = await page.evaluate(
+            () => (window as any).app.activeFrame.cursorInfo.infoWCS,
+        );
+        for (const axis of ['x', 'y'] as const) {
+            const value =
+                format === 'degrees'
+                    ? Number(cursor[axis])
+                    : degrees(cursor[axis], axis === 'x');
+            expect(value).toBeCloseTo(expected[axis], 3);
+            await expect(
+                page.getByTestId('viewer-cursor-info-bar'),
+            ).toContainText(cursor[axis]);
+        }
+        await expect(page.getByTestId('viewer-cursor-info-bar')).toContainText(
+            '1.5 K',
+        );
+        await settleViewer(viewerCanvas);
+        await snapshotViewer(viewerCanvas, `wcs-format-${format}.png`);
+        await page.getByTestId('image-view-header-settings-button').click();
+    }
+});
+
+test('WCS system round trip matches reference coordinates without moving the image', async ({
+    page,
+    carta,
+    viewerCanvas,
+}) => {
+    await carta.loadImage('cube.fits');
+    await useSinglePanel(page);
+    await page.getByTestId('image-view-header-settings-button').click();
+    const pan = page.locator('.panel-pan-and-zoom');
+    await pan
+        .getByRole('radiogroup')
+        .getByText('Image', { exact: true })
+        .click();
+    for (const name of ['X Coordinate', 'Y Coordinate']) {
+        const input = pan.getByRole('spinbutton', { name, exact: true });
+        await input.fill('7');
+        await input.press('Enter');
+    }
+    await pan
+        .getByRole('radiogroup')
+        .getByText('World', { exact: true })
+        .click();
+    const numbers = page.getByRole('tabpanel', {
+        name: 'Numbers',
+        exact: true,
+    });
+    await page.getByRole('tab', { name: 'Numbers', exact: true }).click();
+    await settingsField(numbers, /^Custom format$/)
+        .getByRole('checkbox')
+        .check({ force: true });
+    for (const axis of ['X', 'Y'])
+        await settingsField(numbers, new RegExp(`^Format \\(${axis}\\)$`))
+            .getByRole('combobox')
+            .selectOption('d');
+    await page.getByRole('tab', { name: 'Pan and Zoom', exact: true }).click();
+    const state = () =>
+        page.evaluate(() => {
+            const f = (window as any).app.activeFrame;
+            return {
+                center: { ...f.center },
+                zoom: { ...f.effectiveZoomLevel },
+            };
+        });
+    const original = await state();
+    await page.evaluate(() => {
+        const c = (window as any).app.activeFrame.renderConfig;
+        c.setColorMap('gray');
+        c.setScaling(0);
+        c.setCustomScale(-2, -1);
+    });
+    await expect
+        .poll(() => axisPixelRgb(page, 7, 7))
+        .toEqual([255, 255, 255, 255]);
+    await page.evaluate(() =>
+        (window as any).app.activeFrame.renderConfig.setCustomScale(0, 2),
+    );
+    const raster = page.locator('#raster-canvas').first();
+    await expect
+        .poll(() => axisPixelRgb(page, 7, 7).then((p) => p[0]))
+        .toBeLessThan(255);
+    const originalRaster = await raster.evaluate((c: HTMLCanvasElement) =>
+        c.toDataURL(),
+    );
+    // Reference pixel (7,7) is RA=180, Dec=-30 degrees. Galactic reference
+    // uses the standard J2000 rotation matrix; ecliptic uses J2000 obliquity.
+    for (const [system, longitude, latitude] of [
+        ['FK5', 180, -30],
+        ['GALACTIC', 289.8581117798859, 31.562547013751264],
+        ['ECLIPTIC', 192.93408433302122, -27.305898332084137],
+        ['FK5', 180, -30],
+    ] as const) {
+        await pan.getByRole('combobox').selectOption(system);
+        await expect
+            .poll(() =>
+                pan
+                    .getByRole('textbox', {
+                        name: 'X WCS coordinate',
+                        exact: true,
+                    })
+                    .inputValue()
+                    .then(Number),
+            )
+            .toBeCloseTo(longitude, 3);
+        await expect
+            .poll(() =>
+                pan
+                    .getByRole('textbox', {
+                        name: 'Y WCS coordinate',
+                        exact: true,
+                    })
+                    .inputValue()
+                    .then(Number),
+            )
+            .toBeCloseTo(latitude, 3);
+        await expect.poll(state).toEqual(original);
+        await expect
+            .poll(() =>
+                raster.evaluate((c: HTMLCanvasElement) => c.toDataURL()),
+            )
+            .toBe(originalRaster);
+        await carta.closeWidget('image-view-floating-settings');
+        expect(await pixel(page, 7, 7)).toBeCloseTo(1.4375, 5);
+        await expect(page.getByTestId('viewer-cursor-info-bar')).toContainText(
+            '1.4375 K',
+        );
+        await settleViewer(viewerCanvas);
+        await snapshotViewer(
+            viewerCanvas,
+            `wcs-system-${system.toLowerCase()}.png`,
+        );
+        await page.getByTestId('image-view-header-settings-button').click();
+    }
+});
+
+for (const kind of ['pv', 'swapped'] as const) {
+    test(`WCS coordinates survive unequal ${kind} zoom and unavailable format controls`, async ({
+        page,
+        carta,
+        viewerCanvas,
+    }) => {
+        await carta.loadImage(`wcs-${kind}-clean.fits`);
+        await useSinglePanel(page);
+        const point = { x: kind === 'pv' ? 8 : 2, y: 8 };
+        const world = () =>
+            page.evaluate((point) => {
+                const info = (window as any).app.activeFrame.getCursorInfo(
+                    point,
+                );
+                return { position: info.posWCS, formatted: info.infoWCS };
+            }, point);
+        const original = await world();
+        expect(Number.isFinite(original.position.x)).toBe(true);
+        expect(Number.isFinite(original.position.y)).toBe(true);
+        await viewerCanvas.hover();
+        await page.getByTestId('zoom-in-button').click();
+        const zoom = await page.evaluate(() => ({
+            ...(window as any).app.activeFrame.effectiveZoomLevel,
+        }));
+        expect(zoom.x).not.toBe(zoom.y);
+        await expect.poll(world).toEqual(original);
+        await page.getByTestId('image-view-header-settings-button').click();
+        await page.getByRole('tab', { name: 'Numbers', exact: true }).click();
+        const numbers = page.getByRole('tabpanel', {
+            name: 'Numbers',
+            exact: true,
+        });
+        await expect(
+            settingsField(numbers, /^Custom format$/).getByRole('checkbox'),
+        ).toBeDisabled();
+        await expect(
+            settingsField(numbers, /^Custom precision$/).getByRole('checkbox'),
+        ).toBeDisabled();
+        await carta.closeWidget('image-view-floating-settings');
+        await expect.poll(world).toEqual(original);
+        expect(await pixel(page, point.x, point.y)).toBeCloseTo(
+            kind === 'pv' ? 1.5 : 1.125,
+            5,
+        );
+        await page.evaluate(() => {
+            const config = (window as any).app.activeFrame.renderConfig;
+            config.setColorMap('gray');
+            config.setCustomScale(-2, -1);
+        });
+        await expect
+            .poll(() => axisPixelRgb(page, point.x, point.y))
+            .toEqual([255, 255, 255, 255]);
+        await page.evaluate(() =>
+            (window as any).app.activeFrame.renderConfig.setCustomScale(0, 2),
+        );
+        await settleViewer(viewerCanvas);
+        await snapshotViewer(viewerCanvas, `wcs-${kind}-unequal-zoom.png`);
+    });
+}

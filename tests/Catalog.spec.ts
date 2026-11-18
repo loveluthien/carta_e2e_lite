@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import {
     expect,
     test,
@@ -26,6 +27,7 @@ async function pickFile(
     directory: string,
     list: 'fileList' | 'catalogFileList',
     action: string,
+    closesDialog = true,
 ) {
     const dialog = fileBrowser(page);
     await expect(dialog).toBeVisible();
@@ -56,7 +58,7 @@ async function pickFile(
     await filter.press('Enter');
     await dialog.getByText(name, { exact: true }).first().click();
     await dialog.getByRole('button', { name: action, exact: true }).click();
-    await expect(dialog).toBeHidden();
+    if (closesDialog) await expect(dialog).toBeHidden();
 }
 
 async function openImage(page: Page, name = 'catalog-image.fits') {
@@ -208,63 +210,71 @@ async function plotChart(
     ).toBeVisible();
 }
 
-const plotGraph = (page: Page, type: 'histogram' | 'scatter') =>
-    page.getByTestId(`catalog-${type}-plot`);
-
-// Find the nearest React class instance above the plot canvas that has the given field: the
-// catalog plot component for the histogram's Chart.js chart, the scatter plot component for its chart area.
-async function plotInstance<T, A>(
+async function checkPlotToolbar(
     page: Page,
+    plot: Locator,
     type: 'histogram' | 'scatter',
-    field: string,
-    read: (instance: any, arg: A) => T,
-    arg: A,
-): Promise<T> {
-    return plotGraph(page, type)
-        .locator('canvas')
-        .first()
-        .evaluate(
-            (canvas: any, { field, read, arg }) => {
-                let fiber =
-                    canvas[
-                        Object.keys(canvas).find((key) =>
-                            key.startsWith('__reactFiber$'),
-                        )!
-                    ];
-                while (fiber && !fiber.stateNode?.[field]) fiber = fiber.return;
-                if (!fiber) throw new Error(`No plot instance with ${field}`);
-                return new Function(
-                    'instance',
-                    'arg',
-                    `return (${read})(instance, arg)`,
-                )(fiber.stateNode, arg);
-            },
-            { field, read: read.toString(), arg },
-        ) as Promise<T>;
+    testInfo: TestInfo,
+) {
+    const toolbar = plot.locator('.profiler-toolbar');
+    await page.mouse.move(0, 0);
+    await expect(toolbar).toHaveCSS('opacity', '0');
+    await plot.hover();
+    await expect(toolbar).toHaveCSS('opacity', '1');
+    const buttons = toolbar.locator('a');
+    await expect(buttons).toHaveCount(type === 'histogram' ? 2 : 5);
+    for (const button of await buttons.all()) {
+        await expect(button).toBeVisible();
+        await expect(button).toBeEnabled();
+    }
+    if (type === 'scatter') {
+        for (const name of ['Lasso select', 'Zoom', 'Box select']) {
+            const button = toolbar.getByRole('button', { name, exact: true });
+            await button.click();
+            await expect(button).toHaveClass(/bp6-active/);
+        }
+    }
+    const imageDownload = page.waitForEvent('download');
+    await toolbar
+        .locator('a')
+        .filter({ has: page.locator('[data-icon="floppy-disk"]') })
+        .click();
+    const image = await imageDownload;
+    const content =
+        type === 'histogram' ? 'histogram-Flux' : 'scatter-Flux-Size';
+    expect(image.suggestedFilename()).toMatch(
+        new RegExp(`^catalog-${content}-\\d{4}(?:-\\d{2}){5}\\.png$`),
+    );
+    await image.saveAs(testInfo.outputPath(`${type}-export.png`));
+    await page.mouse.move(0, 0);
+    await expect(toolbar).toHaveCSS('opacity', '0');
+    await plot.hover();
+    await expect(toolbar).toHaveCSS('opacity', '1');
 }
 
-// The points the catalog plot hands its WebGL scatter layer to draw.
-const scatterPoints = (page: Page) =>
-    plotInstance(
-        page,
-        'scatter',
-        'scatterData',
-        ({ scatterData }) =>
-            Array.from(scatterData.xData as ArrayLike<number>).map((x, i) => [
-                x,
-                scatterData.yData[i],
-            ]),
-        undefined,
-    ).catch(() => null);
-// Whether the scatter chart has laid out its chart area and axis ranges, so a value has a pixel.
-const scatterReady = (page: Page) =>
-    plotInstance(
-        page,
-        'scatter',
-        'chartArea',
-        ({ props }) => props.xMin !== undefined && props.yMin !== undefined,
-        undefined,
-    ).catch(() => false);
+async function exportedPlotBins(
+    page: Page,
+    plot: Locator,
+    type: 'histogram' | 'scatter',
+    columns = type === 'histogram' ? 'Flux' : 'Flux-Size',
+) {
+    const downloadPromise = page.waitForEvent('download');
+    await plot
+        .locator('.profiler-toolbar a')
+        .filter({ has: page.locator('[data-icon="th"]') })
+        .click();
+    const download = await downloadPromise;
+    const content = `${type}-${columns}`;
+    expect(download.suggestedFilename()).toMatch(
+        new RegExp(`^catalog-${content}-\\d{4}(?:-\\d{2}){5}\\.tsv$`),
+    );
+    const data = await readFile((await download.path())!, 'utf8');
+    return data
+        .trim()
+        .split('\n')
+        .filter((line) => !line.startsWith('#'))
+        .map((line) => line.split('\t').map(Number));
+}
 
 async function selectedSourceIndices(page: Page) {
     return page.evaluate(() => {
@@ -314,53 +324,6 @@ async function expectSelectedSources(
                 ),
         ).toHaveClass(/intent-danger/);
     }
-}
-
-async function clickPlotPoint(
-    page: Page,
-    type: 'histogram' | 'scatter',
-    x: number,
-    y: number,
-) {
-    if (type === 'scatter')
-        await expect.poll(() => scatterReady(page)).toBe(true);
-    const position =
-        type === 'histogram'
-            ? await plotInstance(
-                  page,
-                  'histogram',
-                  'histogramPlotRef',
-                  (instance, point: { x: number; y: number }) => ({
-                      x: instance.histogramPlotRef.scales.x.getPixelForValue(
-                          point.x,
-                      ),
-                      y: instance.histogramPlotRef.scales.y.getPixelForValue(
-                          point.y,
-                      ),
-                  }),
-                  { x, y },
-              )
-            : await plotInstance(
-                  page,
-                  'scatter',
-                  'chartArea',
-                  ({ chartArea, props }, point: { x: number; y: number }) => ({
-                      x:
-                          chartArea.left +
-                          ((point.x - props.xMin) / (props.xMax - props.xMin)) *
-                              (chartArea.right - chartArea.left),
-                      y:
-                          chartArea.bottom -
-                          ((point.y - props.yMin) / (props.yMax - props.yMin)) *
-                              (chartArea.bottom - chartArea.top),
-                  }),
-                  { x, y },
-              );
-    const target =
-        type === 'histogram'
-            ? plotGraph(page, 'histogram').locator('canvas').first()
-            : plotGraph(page, 'scatter').locator('.annotation-stage');
-    await target.click({ position });
 }
 
 async function choose(page: Page, button: Locator, option: string) {
@@ -548,23 +511,48 @@ test.describe('Catalog Widget', () => {
             'Flux',
         );
         await plotChart(page, catalog, 'histogram');
-        // Read the bars the Chart.js histogram draws.
-        await expect
-            .poll(() =>
-                plotInstance(
-                    page,
-                    'histogram',
-                    'histogramPlotRef',
-                    (instance) =>
-                        instance.histogramPlotRef.data.datasets[0].data.map(
-                            (bin: any) => bin.y,
-                        ),
-                    undefined,
-                ),
-            )
-            .toEqual([2, 1, 2]);
-        await clickPlotPoint(page, 'histogram', 15, 1.5);
+        const plot = page.getByTestId('catalog-histogram-plot');
+        const canvas = plot.locator('canvas');
+        const selector = '[data-testid="catalog-histogram-plot"] canvas';
+        await expectCanvasRgb(page, selector, [33, 93, 176]);
+        await checkPlotToolbar(page, plot, 'histogram', testInfo);
+        const bins = await exportedPlotBins(page, plot, 'histogram');
+        expect(bins.map((bin) => bin[1])).toEqual([2, 1, 2]);
+        for (const [index, bin] of bins.entries()) {
+            expect(bin[0]).toBeCloseTo(10 + ((index + 0.5) * 40.04) / 3, 6);
+        }
+        // Locate the first bar by its rendered RGB, in CSS pixels.
+        const position = await canvas.evaluate((canvas: HTMLCanvasElement) => {
+            const { width, height } = canvas;
+            const rgba = canvas
+                .getContext('2d')!
+                .getImageData(0, 0, width, height).data;
+            for (let y = 0; y < height; y++) {
+                for (let x = 0; x < width; x++) {
+                    const offset = (y * width + x) * 4;
+                    if (
+                        rgba[offset] === 33 &&
+                        rgba[offset + 1] === 93 &&
+                        rgba[offset + 2] === 176 &&
+                        rgba[offset + 3] === 255
+                    ) {
+                        const bounds = canvas.getBoundingClientRect();
+                        return {
+                            x: ((x + 3) * bounds.width) / width,
+                            y: ((y + 3) * bounds.height) / height,
+                        };
+                    }
+                }
+            }
+            throw new Error('No blue histogram bar was rendered');
+        });
+        await canvas.click({ position });
         await expectSelectedSources(page, catalog, [0, 1]);
+        await page.mouse.move(0, 0);
+        await expectCanvasRgb(page, selector, [172, 47, 51]);
+        await plot.screenshot({
+            path: testInfo.outputPath('histogram-selection.png'),
+        });
         await checkViewerAndProfiler(page, testInfo, 'histogram-selection');
     });
 
@@ -589,17 +577,66 @@ test.describe('Catalog Widget', () => {
             'Size',
         );
         await plotChart(page, catalog, 'scatter');
-        await expect
-            .poll(() => scatterPoints(page))
-            .toEqual([
-                [10, 4],
-                [20, 6],
-                [30, 8],
-                [40, 10],
-                [50, 12],
-            ]);
-        await clickPlotPoint(page, 'scatter', 30, 8);
+        const plot = page.getByTestId('catalog-scatter-plot');
+        const selector =
+            '[data-testid="catalog-scatter-plot"] canvas[data-overlay]';
+        await expectCanvasRgb(page, selector, [33, 93, 176]);
+        await checkPlotToolbar(page, plot, 'scatter', testInfo);
+        expect(await exportedPlotBins(page, plot, 'scatter')).toEqual([
+            [10, 4],
+            [20, 6],
+            [30, 8],
+            [40, 10],
+            [50, 12],
+        ]);
+        // The middle source (30, 8) is at the center of the rendered point bounds.
+        const position = await plot
+            .locator('canvas[data-overlay]')
+            .evaluate((canvas: HTMLCanvasElement) => {
+                const copy = document.createElement('canvas');
+                copy.width = canvas.width;
+                copy.height = canvas.height;
+                const context = copy.getContext('2d')!;
+                context.drawImage(canvas, 0, 0);
+                const rgba = context.getImageData(
+                    0,
+                    0,
+                    copy.width,
+                    copy.height,
+                ).data;
+                let left = copy.width,
+                    right = 0,
+                    top = copy.height,
+                    bottom = 0;
+                for (let y = 0; y < copy.height; y++) {
+                    for (let x = 0; x < copy.width; x++) {
+                        const offset = (y * copy.width + x) * 4;
+                        if (
+                            rgba[offset] === 33 &&
+                            rgba[offset + 1] === 93 &&
+                            rgba[offset + 2] === 176 &&
+                            rgba[offset + 3] === 255
+                        ) {
+                            left = Math.min(left, x);
+                            right = Math.max(right, x);
+                            top = Math.min(top, y);
+                            bottom = Math.max(bottom, y);
+                        }
+                    }
+                }
+                const bounds = canvas.getBoundingClientRect();
+                return {
+                    x: (((left + right) / 2) * bounds.width) / copy.width,
+                    y: (((top + bottom) / 2) * bounds.height) / copy.height,
+                };
+            });
+        await plot.locator('.annotation-stage canvas').click({ position });
         await expectSelectedSources(page, catalog, [2]);
+        await page.mouse.move(0, 0);
+        await expectCanvasRgb(page, selector, [172, 47, 51]);
+        await plot.screenshot({
+            path: testInfo.outputPath('scatter-selection.png'),
+        });
         await checkViewerAndProfiler(page, testInfo, 'scatter-selection');
     });
 
@@ -711,14 +748,6 @@ test.describe('Catalog Widget', () => {
         await settings
             .getByTestId('catalog-settings-axis-type-radius-button')
             .click();
-        const radius = await overlayGeometry(page);
-        expect(radius.major).toEqual(
-            diameter.major.map((value) => (value === null ? null : value * 2)),
-        );
-        expect(radius.minor).toEqual(
-            diameter.minor.map((value) => (value === null ? null : value * 2)),
-        );
-        expect(radius.angles).toEqual(diameter.angles);
         await expectCanvasInk(page, '#catalog-canvas');
         await expect(page.locator('#catalog-canvas')).toHaveScreenshot(
             'catalog-angular-axes-radius.png',
@@ -727,9 +756,15 @@ test.describe('Catalog Widget', () => {
         await settings
             .getByTestId('catalog-settings-axis-type-diameter-button')
             .click();
-        const restored = await overlayGeometry(page);
-        expect(restored.major).toEqual(diameter.major);
-        expect(restored.minor).toEqual(diameter.minor);
+        // CatalogDisplayStore.test.ts covers the radius-to-diameter factor.
+        // Compare with the same settings tab visible as the initial capture.
+        await page
+            .getByTestId('catalog-settings-orientation-tab-title')
+            .click();
+        await expect(page.locator('#catalog-canvas')).toHaveScreenshot(
+            'catalog-angular-axes.png',
+            { maxDiffPixels: 5 },
+        );
 
         await carta.closeWidget('catalog-overlay-floating-settings');
         await expectCanvasInk(page, '#catalog-canvas');
@@ -779,5 +814,345 @@ test.describe('Catalog Widget', () => {
         await openCatalog(page, 'catalog-pixel.vot');
         await plotOverlay(page, catalog, 4);
         await checkViewerAndProfiler(page, testInfo, 'shifted-image');
+    });
+
+    test('Imports a VOTable with an XML extension and renders its sources', async ({
+        page,
+    }, testInfo) => {
+        const carta = await openImage(page);
+        const control = await openCatalog(page, 'catalog-sky.vot');
+        await plotOverlay(page, control, 4);
+        const reference = await coordinatePoints(page);
+        await control.getByTestId('catalog-close-button').click();
+
+        const catalog = await openCatalog(page, 'catalog-sky.xml');
+        await catalog.getByTestId('catalog-file-dropdown').click();
+        await expect(
+            page.getByRole('menuitem', { name: /catalog-sky\.xml/ }),
+        ).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(catalog.getByTestId('filterable-table-0-0')).toHaveText(
+            'Alpha',
+        );
+        await plotOverlay(page, catalog, 4);
+        expect(await coordinatePoints(page)).toEqual(reference);
+        await carta.closeWidget('catalog-overlay');
+        await checkViewerAndProfiler(page, testInfo, 'xml-catalog');
+    });
+
+    test('Rejects XML without table data and recovers by loading a valid catalog', async ({
+        page,
+    }, testInfo) => {
+        await openImage(page);
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'File',
+            'Import Catalog',
+        );
+        await pickFile(
+            page,
+            'catalog-missing-tabledata.xml',
+            catalogDirectory,
+            'catalogFileList',
+            'Load catalog',
+            false,
+        );
+        const alert = page.getByRole('alertdialog');
+        await expect(alert).toContainText('Cannot parse table data!');
+        await alert.getByRole('button', { name: 'OK' }).click();
+        await expect(fileBrowser(page)).toBeVisible();
+        expect(
+            await page.evaluate(
+                () =>
+                    (window as any).app.catalogStore.activeCatalogFiles.length,
+            ),
+        ).toBe(0);
+        expect(
+            await rgbPixelCount(page, '#catalog-canvas', [0, 163, 150]),
+        ).toBe(0);
+
+        await pickFile(
+            page,
+            'catalog-sky.xml',
+            catalogDirectory,
+            'catalogFileList',
+            'Load catalog',
+        );
+        const catalog = catalogWidget(page);
+        await expectCatalogInfo(catalog, 'total 5 entries');
+        await plotOverlay(page, catalog, 4);
+        await checkViewerAndProfiler(page, testInfo, 'xml-recovery');
+    });
+});
+
+// Compare the rendered WCS positions with a decimal-degree control, not a second parser.
+async function coordinatePoints(page: Page) {
+    return page.evaluate(() => {
+        const store = (window as any).app.catalogStore;
+        const ids = store.activeCatalogFiles;
+        const points = store.catalogGLData.get(ids[ids.length - 1]);
+        return Array.from(points.x as Float32Array, (x, index) => ({
+            index,
+            x,
+            y: points.y[index] as number,
+        })).filter(({ x, y }) => x >= 0 && x < 16 && y >= 0 && y < 16);
+    });
+}
+
+test.describe('Catalog coordinate formats', () => {
+    test.setTimeout(180_000);
+
+    for (const scenario of [
+        {
+            name: 'Renders string coordinate formats at the decimal control positions',
+            // Syntax/unit combinations live in coordinateFormat.matrix.test.ts.
+            // Keep one string and one numeric path through file loading and WCS.
+            files: ['01_sexagesimal_colon_units.vot', '11_numeric_radians.vot'],
+        },
+        {
+            name: 'Transforms galactic and ecliptic string coordinates and FK4 equinoxes',
+            files: [
+                '41_galactic_sexagesimal.vot',
+                '43_ecliptic_sexagesimal.vot',
+                '44_ecliptic_fk4.vot',
+                '45_fk4_b1900.vot',
+            ],
+        },
+        {
+            name: 'Finds hidden string coordinates and ignores error column decoys',
+            files: [
+                '31_coords_past_display_cut_string_nounits.vot',
+                '32_decoy_error_columns.vot',
+            ],
+        },
+        {
+            name: 'Rejects malformed and out of range rows without moving valid sources',
+            files: [
+                '21_PARTIAL_out_of_range_lat.vot',
+                '22_PARTIAL_unparseable_rows.vot',
+            ],
+        },
+    ]) {
+        test(scenario.name, async ({ page }, testInfo) => {
+            page.setDefaultTimeout(10_000);
+            const carta = await openImage(page, 'catalog-format-image.fits');
+            let catalog = await openCatalog(
+                page,
+                '00_baseline_decimal_deg.vot',
+                20,
+            );
+            await plotOverlay(page, catalog, 20);
+            const reference = await coordinatePoints(page);
+            await catalog.getByTestId('catalog-close-button').click();
+            for (const file of scenario.files) {
+                await test.step(file, async () => {
+                    catalog = await openCatalog(page, file, 20);
+                    const rejected = file.startsWith('21_')
+                        ? [1, 8, 16]
+                        : file.startsWith('22_')
+                          ? [0, 8, 17]
+                          : [];
+                    await plotOverlay(page, catalog, 20 - rejected.length);
+                    const actual = await coordinatePoints(page);
+                    expect(actual.map((point) => point.index)).toEqual(
+                        reference
+                            .filter((point) => !rejected.includes(point.index))
+                            .map((point) => point.index),
+                    );
+                    for (const point of actual) {
+                        expect(
+                            Math.abs(point.x - reference[point.index].x),
+                            `${file} row ${point.index} X`,
+                        ).toBeLessThan(0.01);
+                        expect(
+                            Math.abs(point.y - reference[point.index].y),
+                            `${file} row ${point.index} Y`,
+                        ).toBeLessThan(0.01);
+                    }
+                });
+                if (file !== scenario.files.at(-1))
+                    await catalog.getByTestId('catalog-close-button').click();
+            }
+            await carta.closeWidget('catalog-overlay');
+            await checkViewerAndProfiler(page, testInfo, 'coordinate-formats');
+            await expect(page.locator('#catalog-canvas')).toHaveScreenshot(
+                `coordinate-overlay-${scenario.files[0].split('_')[0]}.png`,
+            );
+        });
+    }
+
+    test('Clears string axes when switching to numeric histogram and scatter plots', async ({
+        page,
+    }, testInfo) => {
+        page.setDefaultTimeout(10_000);
+        const carta = await openImage(page, 'catalog-format-image.fits');
+        const catalog = await openCatalog(
+            page,
+            '01_sexagesimal_colon_units.vot',
+            20,
+        );
+        await plotOverlay(page, catalog, 20);
+        for (const [type, plot] of [
+            ['Histogram', 'histogram'],
+            ['2D scatter', 'scatter'],
+        ] as const) {
+            if (plot === 'scatter') {
+                await choose(
+                    page,
+                    catalog.getByTestId('catalog-rendering-type-dropdown'),
+                    'Image overlay',
+                );
+                await choose(
+                    page,
+                    catalog.getByTestId('catalog-rendering-column-x-dropdown'),
+                    'RAJ2000',
+                );
+                await choose(
+                    page,
+                    catalog.getByTestId('catalog-rendering-column-y-dropdown'),
+                    'DEJ2000',
+                );
+            }
+            await choose(
+                page,
+                catalog.getByTestId('catalog-rendering-type-dropdown'),
+                type,
+            );
+            const x = catalog.getByTestId(
+                'catalog-rendering-column-x-dropdown',
+            );
+            await expect(x).toContainText('None');
+            await expect(
+                catalog.getByTestId('catalog-plot-button'),
+            ).toBeDisabled();
+            await x.click();
+            await expect(
+                page.getByRole('menuitem', { name: 'RAJ2000', exact: true }),
+            ).toHaveCount(0);
+            await expect(
+                page.getByRole('menuitem', { name: 'DEJ2000', exact: true }),
+            ).toHaveCount(0);
+            await page
+                .getByRole('menuitem', { name: 'Jmag', exact: true })
+                .last()
+                .click();
+            if (plot === 'scatter')
+                await choose(
+                    page,
+                    catalog.getByTestId('catalog-rendering-column-y-dropdown'),
+                    'Hmag',
+                );
+            await plotChart(page, catalog, plot);
+            const canvas = page
+                .getByTestId(`catalog-${plot}-plot`)
+                .locator('canvas')
+                .first();
+            await expectCanvasInk(
+                page,
+                `[data-testid="catalog-${plot}-plot"] canvas`,
+            );
+            await expectCanvasRgb(
+                page,
+                `[data-testid="catalog-${plot}-plot"] canvas${plot === 'scatter' ? '[data-overlay]' : ''}`,
+                [33, 93, 176],
+            );
+            await page.getByTestId(`catalog-${plot}-plot`).hover();
+            const values = await exportedPlotBins(
+                page,
+                page.getByTestId(`catalog-${plot}-plot`),
+                plot,
+                plot === 'histogram' ? 'Jmag' : 'Jmag-Hmag',
+            );
+            if (plot === 'histogram') {
+                expect(values.reduce((total, bin) => total + bin[1], 0)).toBe(
+                    20,
+                );
+            } else {
+                expect(values).toHaveLength(20);
+                expect(values[0]).toEqual([14.517, 13.824]);
+                expect(values[19]).toEqual([17.385, 16.271]);
+            }
+            await canvas.screenshot({
+                path: testInfo.outputPath(`${plot}-numeric.png`),
+            });
+        }
+        await carta.closeWidget('catalog-overlay');
+        await checkViewerAndProfiler(page, testInfo, 'numeric-plot-transition');
+    });
+    test('Allows manual correction of swapped and anonymous coordinate columns', async ({
+        page,
+    }, testInfo) => {
+        const carta = await openImage(page, 'catalog-format-image.fits');
+        let catalog = await openCatalog(
+            page,
+            '00_baseline_decimal_deg.vot',
+            20,
+        );
+        await plotOverlay(page, catalog, 20);
+        const reference = await coordinatePoints(page);
+        await catalog.getByTestId('catalog-close-button').click();
+        for (const [file, x, y] of [
+            ['33_swapped_names.vot', 'DEJ2000', 'RAJ2000'],
+            ['34_no_coordinate_names.vot', 'col_a', 'col_b'],
+        ]) {
+            catalog = await openCatalog(page, file, 20);
+            if (file.startsWith('34_'))
+                await expect(
+                    catalog.getByTestId('catalog-plot-button'),
+                ).toBeDisabled();
+            await choose(
+                page,
+                catalog.getByTestId('catalog-rendering-column-x-dropdown'),
+                x,
+            );
+            await choose(
+                page,
+                catalog.getByTestId('catalog-rendering-column-y-dropdown'),
+                y,
+            );
+            await plotOverlay(page, catalog, 20);
+            expect(await coordinatePoints(page)).toEqual(reference);
+            if (file.startsWith('33_'))
+                await catalog.getByTestId('catalog-close-button').click();
+        }
+        await carta.closeWidget('catalog-overlay');
+        await checkViewerAndProfiler(
+            page,
+            testInfo,
+            'manual-coordinate-columns',
+        );
+    });
+
+    test('Recognizes unitless string coordinates after an initially blank streamed chunk', async ({
+        page,
+    }, testInfo) => {
+        const carta = await openImage(page, 'catalog-format-image.fits');
+        const control = await openCatalog(
+            page,
+            '00_baseline_decimal_deg.vot',
+            20,
+        );
+        await plotOverlay(page, control, 20);
+        const reference = await coordinatePoints(page);
+        await control.getByTestId('catalog-close-button').click();
+        const catalog = await openCatalog(
+            page,
+            '60_stream_late_string_format.vot',
+            1200,
+        );
+        await plotOverlay(page, catalog, 1140);
+        const points = await coordinatePoints(page);
+        expect(points.every((point) => point.index >= 60)).toBe(true);
+        for (const point of points) {
+            expect(
+                reference.some(
+                    (control) =>
+                        Math.abs(control.x - point.x) < 0.01 &&
+                        Math.abs(control.y - point.y) < 0.01,
+                ),
+            ).toBe(true);
+        }
+        await expectCatalogInfo(catalog, 'total 1200 entries');
+        await carta.closeWidget('catalog-overlay');
+        await checkViewerAndProfiler(page, testInfo, 'streamed-coordinates');
     });
 });

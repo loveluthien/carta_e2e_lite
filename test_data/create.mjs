@@ -206,3 +206,6 @@ write(
     -1e6,
 );
 writePv('pv-freq.fits');
+
+// Regression fixtures for blank FITS keywords (frontend PR #3027).
+await import('./create-wcs-blank-headers.mjs');

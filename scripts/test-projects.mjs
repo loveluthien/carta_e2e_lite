@@ -1,3 +1,11 @@
+import dotenv from 'dotenv';
+import { fileURLToPath } from 'node:url';
+
+dotenv.config({
+    path: fileURLToPath(new URL('../setting.env', import.meta.url)),
+    quiet: true,
+});
+
 const testGroups = [
     {
         name: 'test-group1',
@@ -31,7 +39,7 @@ const testGroups = [
             '**/Snippets.spec.ts',
             '**/Statistics.spec.ts',
             '**/Stokes.spec.ts',
-            'VectorOverlay.spec.ts',
+            '**/VectorOverlay.spec.ts',
         ],
     },
     {
@@ -40,10 +48,18 @@ const testGroups = [
     },
     {
         name: 'test-group5',
-        testMatch: ['**/ChannelMap.spec.ts', '**/Profilers.spec.ts'],
+        testMatch: [
+            '**/ChannelMap.spec.ts',
+            '**/BackendConnection.spec.ts',
+            '**/Profilers.spec.ts',
+            '**/Preferences.spec.ts',
+        ],
     },
 ];
-const defaultWorkers = 6;
+const defaultWorkers = Number(process.env.workers ?? 6);
+if (!Number.isSafeInteger(defaultWorkers) || defaultWorkers < 1) {
+    throw new Error('workers in setting.env must be a positive integer');
+}
 const projectNames = testGroups.map(({ name }) => name);
 
 export { defaultWorkers, projectNames, testGroups };

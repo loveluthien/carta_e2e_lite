@@ -1,5 +1,111 @@
+import { readFile } from 'node:fs/promises';
 import { test, expect, type Page } from '@playwright/test';
 import { PlaywrightDevPage, LayoutName } from '../utilities';
+
+for (const [axis, widget] of [
+    ['X', 'spatial-profiler-0'],
+    ['Y', 'spatial-profiler-1'],
+    ['Z', 'spectral-profiler-0'],
+] as const) {
+    for (const [extension, icon] of [
+        ['png', 'floppy-disk'],
+        ['tsv', 'th'],
+    ] as const) {
+        test(`${axis} profiler ${extension.toUpperCase()} export uses a complete filename`, async ({
+            page,
+        }, testInfo) => {
+            test.setTimeout(60_000);
+            page.setDefaultTimeout(10_000);
+            const carta = new PlaywrightDevPage(page);
+            await carta.goto();
+            await carta.setTestPreferences();
+            await carta.loadImage('cube.fits');
+            if (axis === 'Z') {
+                await carta.selectMenuItem('Widgets', [
+                    'Profiles',
+                    'Spectral Profiler',
+                ]);
+            }
+            await page.mouse.move(0, 0);
+            await page.evaluate(() => {
+                const frame = (window as any).app.activeFrame;
+                frame.setCursorPosition({ x: 8, y: 8 });
+                frame.updateCursorRegion({ x: 8, y: 8 });
+            });
+            const profiler = page.getByTestId(`${widget}-content`);
+            const plot = profiler.locator('.line-plot-component');
+            await expect(plot).toBeVisible();
+            await expect
+                .poll(() =>
+                    page.evaluate(
+                        ({ axis, widget }) => {
+                            const app = (window as any).app;
+                            if (axis === 'Z')
+                                return (
+                                    app.widgetsStore.spectralProfileWidgets.get(
+                                        widget,
+                                    )?.plotData?.data?.[0]?.length ?? 0
+                                );
+                            return (
+                                app.spatialProfiles
+                                    .get(
+                                        `${app.activeFrame.frameInfo.fileId}-0`,
+                                    )
+                                    ?.getProfile(axis.toLowerCase())?.values
+                                    ?.length ?? 0
+                            );
+                        },
+                        { axis, widget },
+                    ),
+                )
+                .toBe(axis === 'Z' ? 5 : 16);
+            await plot.hover();
+            const toolbar = plot.locator('.profiler-toolbar');
+            await expect(toolbar).toHaveCSS('opacity', '1');
+            const pending = page.waitForEvent('download');
+            await toolbar
+                .locator('a')
+                .filter({ has: page.locator(`[data-icon="${icon}"]`) })
+                .click();
+            const download = await pending;
+            const content =
+                axis !== 'Z'
+                    ? `${axis}-profile`
+                    : 'Z-profile-Cursor-Statistic_Sum-Coordinate_Current';
+            const output = testInfo.outputPath(`${axis}-profile.${extension}`);
+            await download.saveAs(output);
+            const data = await readFile(output);
+            if (extension === 'png') {
+                expect(data.subarray(0, 8)).toEqual(
+                    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+                );
+            } else {
+                const rows = data
+                    .toString('utf8')
+                    .trim()
+                    .split('\n')
+                    .filter((line) => !line.startsWith('#'));
+                expect(rows).toHaveLength(axis === 'Z' ? 5 : 16);
+                expect(
+                    rows.some((line) =>
+                        Number.isFinite(Number(line.split('\t')[1])),
+                    ),
+                ).toBe(true);
+            }
+            await plot.screenshot({
+                path: testInfo.outputPath(`${axis}-profile-rendered.png`),
+            });
+            await page.getByTestId('viewer-div').screenshot({
+                path: testInfo.outputPath(`${axis}-profile-viewer.png`),
+            });
+            expect(download.suggestedFilename()).toMatch(
+                new RegExp(
+                    `^cube\\.fits-${content}-\\d{4}(?:-\\d{2}){5}\\.${extension}$`,
+                ),
+            );
+        });
+    }
+}
 
 test('Spectral line query retries and plots a known frequency', async ({
     page,
@@ -1892,6 +1998,767 @@ test.describe('Profiler Matching', () => {
         await carta.closeWidget('layer-list');
         await expect(page.locator('#raster-canvas').first()).toHaveScreenshot(
             'spectral-matched-viewer.png',
+        );
+    });
+});
+
+async function spectralOverlay(page: Page) {
+    return page.evaluate(() => {
+        const widget = (
+            window as any
+        ).app.widgetsStore.spectralProfileWidgets.get('spectral-profiler-0');
+        return {
+            series: widget.plotData?.data?.map((curve: any[]) =>
+                curve.map((point: any) => point.y),
+            ),
+            coordinates: widget.plotData?.data?.map((curve: any[]) =>
+                curve.map((point: any) => point.x),
+            ),
+            labels: widget.plotData?.labels,
+            xLabel: widget.xAxisLabel,
+            yLabel: widget.yAxisLabel,
+        };
+    });
+}
+
+async function expectOverlayRgb(page: Page, hasOrange: boolean) {
+    await expect
+        .poll(() =>
+            page
+                .getByTestId('spectral-profiler-0-content')
+                .evaluate((element) => {
+                    const colors = (window as any).app.isDarkTheme
+                        ? [
+                              [76, 144, 240],
+                              [236, 154, 60],
+                          ]
+                        : [
+                              [33, 93, 176],
+                              [147, 86, 16],
+                          ];
+                    const counts = [0, 0];
+                    for (const canvas of element.querySelectorAll('canvas')) {
+                        const context = canvas.getContext('2d');
+                        if (!context || !canvas.width || !canvas.height)
+                            continue;
+                        const rgba = context.getImageData(
+                            0,
+                            0,
+                            canvas.width,
+                            canvas.height,
+                        ).data;
+                        for (let i = 0; i < rgba.length; i += 4) {
+                            colors.forEach((rgb, index) => {
+                                if (
+                                    rgb.every(
+                                        (value, j) =>
+                                            Math.abs(rgba[i + j] - value) <= 2,
+                                    ) &&
+                                    rgba[i + 3] > 0
+                                )
+                                    counts[index]++;
+                            });
+                        }
+                    }
+                    return counts.map((count) => count > 10);
+                }),
+        )
+        .toEqual([true, hasOrange]);
+}
+
+test.describe('Spectral profile overlays', () => {
+    test('Overlays spectrally matched images and removes an unmatched image', async ({
+        page,
+    }, testInfo) => {
+        const carta = new PlaywrightDevPage(page);
+        const imageList = await openMatchingCubes(page, carta);
+        await imageList.getByTestId('image-list-0-matching-xy').click();
+        await imageList.getByTestId('image-list-0-matching-z').click();
+        await page.evaluate(() => {
+            const frame = (window as any).app.frames[0];
+            frame.setCursorPosition({ x: 8, y: 8 });
+            frame.updateCursorRegion({ x: 8, y: 8 });
+        });
+        await page.locator('#SpectralProfilerButton').click();
+        // Keep Image List's matching controls accessible beside the profiler.
+        await page
+            .getByTestId('spectral-profiler-0-header-title')
+            .hover({ position: { x: 20, y: 10 } });
+        await page.mouse.down();
+        await page.mouse.move(120, 600, { steps: 8 });
+        await page.mouse.up();
+        const profiler = page.getByTestId('spectral-profiler-0-content');
+        await profiler.getByTestId('spectral-profiler-image-dropdown').click();
+        await page
+            .getByRole('menuitem', { name: '0: cube.fits', exact: true })
+            .click();
+        await page.keyboard.press('Escape');
+        const imageMode = profiler.getByRole('checkbox', {
+            name: 'Image',
+            exact: true,
+        });
+        await imageMode.locator('..').click();
+        await expect(imageMode).toBeChecked();
+        await profiler.getByTestId('spectral-profiler-image-dropdown').click();
+        await page
+            .getByRole('menuitem', {
+                name: '1: matching-cube.fits (matched)',
+                exact: true,
+            })
+            .click();
+        await page.keyboard.press('Escape');
+        await page.mouse.move(0, 0);
+        await expect
+            .poll(async () => (await spectralOverlay(page)).series)
+            .toEqual([
+                [1.5, 3, 6, 12, 24],
+                [3, 6, 12, 24, 48],
+            ]);
+        await expect(
+            profiler.getByTestId('spectral-profiler-image-dropdown'),
+        ).toContainText(
+            '0: cube.fits (matched),1: matching-cube.fits (matched)',
+        );
+        const overlay = await spectralOverlay(page);
+        expect(overlay.labels.map((label: any) => label.image)).toEqual([
+            'cube.fits',
+            'matching-cube.fits',
+        ]);
+        for (let image = 0; image < 2; image++) {
+            for (let channel = 0; channel < 5; channel++)
+                expect(overlay.coordinates[image][channel]).toBeCloseTo(
+                    channel + 2 * image,
+                    5,
+                );
+        }
+        await expectOverlayRgb(page, true);
+        const plot = profiler.locator('.line-plot-component');
+        await expect(plot).toHaveScreenshot('spectral-multi-image-overlay.png');
+
+        // Removing spectral matching must not leave a stale second curve.
+        await imageList.getByTestId('image-list-0-matching-z').click();
+        await page.mouse.move(0, 0);
+        await expect
+            .poll(async () => (await spectralOverlay(page)).series)
+            .toEqual([[1.5, 3, 6, 12, 24]]);
+        await expectOverlayRgb(page, false);
+        await expect(plot).toHaveScreenshot(
+            'spectral-multi-image-unmatched.png',
+        );
+        await carta.closeWidget('spectral-profiler');
+        await carta.closeWidget('layer-list');
+        await page.getByTestId('viewer-div').screenshot({
+            path: testInfo.outputPath('spectral-multi-image-viewer.png'),
+        });
+    });
+
+    test('Overlays multiple statistics and handles an unsupported cursor profile', async ({
+        page,
+    }, testInfo) => {
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.loadImage('cube.fits');
+        await page.evaluate(async () => {
+            const frame = (window as any).app.activeFrame;
+            // Include integer pixels x=6..10, y=4..12, away from blank pixels.
+            const region = await frame.regionSet.addRegionAsync(3, [
+                { x: 8, y: 8 },
+                { x: 4.5, y: 8.5 },
+            ]);
+            frame.setCursorPosition({ x: 8, y: 8 });
+            frame.updateCursorRegion({ x: 8, y: 8 });
+            frame.regionSet.setFocusedRegion(region);
+        });
+        await page.locator('#SpectralProfilerButton').click();
+        const profiler = page.getByTestId('spectral-profiler-0-content');
+        const statistic = profiler.getByTestId(
+            'spectral-profiler-statistic-dropdown',
+        );
+        const statisticMode = profiler.getByRole('checkbox', {
+            name: 'Statistic',
+            exact: true,
+        });
+        await statisticMode.locator('..').click();
+        await expect(statisticMode).toBeChecked();
+        await statistic.click();
+        await page
+            .getByRole('menuitem', { name: 'Max', exact: true })
+            .press('Enter');
+        await page.keyboard.press('Escape');
+        await page.mouse.move(0, 0);
+        // The cube is spectrum[channel] * (1 + y/16): mean y=8, max y=12.
+        await expect
+            .poll(async () => (await spectralOverlay(page)).series)
+            .toEqual([
+                [1.5, 3, 6, 12, 24],
+                [1.75, 3.5, 7, 14, 28],
+            ]);
+        await expect(statistic).toContainText('Mean,Max');
+        expect(
+            (await spectralOverlay(page)).labels.map(
+                (label: any) => label.plot,
+            ),
+        ).toEqual([
+            expect.stringContaining('Statistic Mean'),
+            expect.stringContaining('Statistic Max'),
+        ]);
+        await expectOverlayRgb(page, true);
+        const plot = profiler.locator('.line-plot-component');
+        await expect(plot).toHaveScreenshot(
+            'spectral-multi-statistic-overlay.png',
+        );
+
+        await statistic.click();
+        await page
+            .getByRole('menuitem', { name: 'Max', exact: true })
+            .press('Enter');
+        await page
+            .getByRole('menuitem', { name: 'Mean', exact: true })
+            .press('Enter');
+        await page.keyboard.press('Escape');
+        await page.mouse.move(0, 0);
+        await expect(statistic).toHaveText('Mean');
+        await expect
+            .poll(async () => (await spectralOverlay(page)).series)
+            .toEqual([[1.5, 3, 6, 12, 24]]);
+        await expectOverlayRgb(page, false);
+        await expect(plot).toHaveScreenshot(
+            'spectral-multi-statistic-removed.png',
+        );
+
+        // Cursor profiles cannot provide region statistics; return to the rectangle to recover.
+        const region = profiler.getByTestId(
+            'spectral-profiler-region-dropdown',
+        );
+        await region.click();
+        await page
+            .getByRole('menuitem', { name: 'Cursor', exact: true })
+            .press('Enter');
+        await page.keyboard.press('Escape');
+        await expect(statistic).toBeDisabled();
+        await expect
+            .poll(async () => (await spectralOverlay(page)).labels)
+            .toEqual([
+                {
+                    image: 'cube.fits',
+                    plot: 'Cursor, Statistic Sum, Coordinate Current',
+                },
+            ]);
+        await region.click();
+        await page
+            .getByRole('menuitem', { name: 'Region 1', exact: true })
+            .press('Enter');
+        await page.keyboard.press('Escape');
+        await page.mouse.move(0, 0);
+        await expect(statistic).toBeEnabled();
+        await expect(statistic).toHaveText('Mean');
+        await expect
+            .poll(async () => (await spectralOverlay(page)).series)
+            .toEqual([[1.5, 3, 6, 12, 24]]);
+        expect((await spectralOverlay(page)).labels[0].plot).toContain(
+            'Region 1, Statistic Mean',
+        );
+        await expect(plot).toHaveScreenshot(
+            'spectral-multi-statistic-removed.png',
+        );
+        await carta.closeWidget('spectral-profiler');
+        await page.getByTestId('viewer-div').screenshot({
+            path: testInfo.outputPath('spectral-multi-statistic-viewer.png'),
+        });
+    });
+
+    test('Overlays multiple regions and removes a selected region', async ({
+        page,
+    }, testInfo) => {
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.loadImage('cube.fits');
+        await page.evaluate(async () => {
+            const frame = (window as any).app.activeFrame;
+            const firstRegion = await frame.regionSet.addRegionAsync(0, [
+                { x: 8, y: 4 },
+            ]);
+            await frame.regionSet.addRegionAsync(0, [{ x: 8, y: 12 }]);
+            frame.setCursorPosition({ x: 8, y: 8 });
+            frame.updateCursorRegion({ x: 8, y: 8 });
+            frame.regionSet.setFocusedRegion(firstRegion);
+        });
+        await page.locator('#SpectralProfilerButton').click();
+        const profiler = page.getByTestId('spectral-profiler-0-content');
+        await profiler.getByTestId('spectral-profiler-region-dropdown').click();
+        await page
+            .getByRole('menuitem', { name: 'Region 1', exact: true })
+            .press('Enter');
+        await page.keyboard.press('Escape');
+        await expect(
+            profiler.getByTestId('spectral-profiler-region-dropdown'),
+        ).toContainText('Region 1');
+        const regionMode = profiler.getByRole('checkbox', {
+            name: 'Region',
+            exact: true,
+        });
+        await regionMode.locator('..').click();
+        await expect(regionMode).toBeChecked();
+        await profiler.getByTestId('spectral-profiler-region-dropdown').click();
+        await page
+            .getByRole('menuitem', { name: 'Region 2', exact: true })
+            .click();
+        await page.keyboard.press('Escape');
+        await page.mouse.move(0, 0);
+        await expect
+            .poll(async () => (await spectralOverlay(page)).series)
+            .toEqual([
+                [1.25, 2.5, 5, 10, 20],
+                [1.75, 3.5, 7, 14, 28],
+            ]);
+        await expect(
+            profiler.getByTestId('spectral-profiler-region-dropdown'),
+        ).toContainText('Region 1,Region 2');
+        const overlay = await spectralOverlay(page);
+        expect(overlay.labels.map((label: any) => label.plot)).toEqual([
+            expect.stringContaining('Region 1'),
+            expect.stringContaining('Region 2'),
+        ]);
+        await expectOverlayRgb(page, true);
+        const plot = profiler.locator('.line-plot-component');
+        await expect(plot).toHaveScreenshot(
+            'spectral-multi-region-overlay.png',
+        );
+
+        await profiler.getByTestId('spectral-profiler-region-dropdown').click();
+        await page
+            .getByRole('menuitem', { name: 'Region 2', exact: true })
+            .click();
+        // The final selected region cannot be deselected to create an empty plot.
+        await page
+            .getByRole('menuitem', { name: 'Region 1', exact: true })
+            .click();
+        await page.keyboard.press('Escape');
+        await page.mouse.move(0, 0);
+        await expect
+            .poll(async () => (await spectralOverlay(page)).series)
+            .toEqual([[1.25, 2.5, 5, 10, 20]]);
+        expect((await spectralOverlay(page)).labels[0].plot).toContain(
+            'Region 1',
+        );
+        await expectOverlayRgb(page, false);
+        await expect(plot).toHaveScreenshot(
+            'spectral-multi-region-removed.png',
+        );
+        await carta.closeWidget('spectral-profiler');
+        await page.getByTestId('viewer-div').screenshot({
+            path: testInfo.outputPath('spectral-multi-region-viewer.png'),
+        });
+    });
+});
+
+async function fluxProfile(page: Page) {
+    return page.evaluate(() => {
+        const store = (
+            window as any
+        ).app.widgetsStore.spectralProfileWidgets.get('spectral-profiler-0');
+        return {
+            values:
+                store?.plotData?.data?.[0]?.map((point: any) => point.y) ?? [],
+            label: store?.yAxisLabel,
+            derived:
+                store?.profileSelectionStore.profiles[0]
+                    ?.isFluxDensityDerivedFromSum,
+            progress: store?.profileSelectionStore.profiles[0]?.data?.progress,
+            unavailable:
+                store?.profileSelectionStore.profiles[0]?.data?.values === null,
+        };
+    });
+}
+
+async function openFluxProfile(page: Page, file: string) {
+    const carta = new PlaywrightDevPage(page);
+    await carta.goto();
+    await carta.setTestPreferences();
+    await carta.loadImage(file);
+    await carta.applyLayout(LayoutName.CubeAnalysis);
+    const regionId = await page.evaluate(async () => {
+        const frame = (window as any).app.activeFrame;
+        const region = await frame.regionSet.addRegionAsync(3, [
+            { x: 8, y: 8 },
+            { x: 4, y: 4 },
+        ]);
+        frame.regionSet.setFocusedRegion(region);
+        return region.regionId;
+    });
+    const widget = page.getByTestId('spectral-profiler-0-content');
+    await widget.getByTestId('spectral-profiler-region-dropdown').click();
+    await page
+        .getByTestId(`spectral-profiler-region-dropdown-region-${regionId}`)
+        .click();
+    return { carta, widget };
+}
+
+test('Spectral rest-frame controls correct coordinates and flux density and restore the observed profile', async ({
+    page,
+}, testInfo) => {
+    const carta = new PlaywrightDevPage(page);
+    await carta.goto(LayoutName.CubeAnalysis);
+    await carta.loadImage('flux-beam.fits');
+    await page.evaluate(() => {
+        const frame = (window as any).app.activeFrame;
+        frame.setCursorPosition({ x: 8, y: 8 });
+        frame.updateCursorRegion({ x: 8, y: 8 });
+    });
+    const profiler = page.getByTestId('spectral-profiler-0-content');
+    const plot = profiler.locator('.line-plot-component');
+    const nativeValues = [1.5, 3, 6, 12, 24];
+    await expect
+        .poll(async () => (await spectralOverlay(page)).series)
+        .toEqual([nativeValues]);
+    const observed = await spectralOverlay(page);
+    expect(observed.coordinates[0][0]).toBeCloseTo(1, 6);
+    expect(observed.xLabel).toBe('[LSRK] Frequency (GHz)');
+    expect(observed.yLabel).toBe('Value (Jy/beam)');
+    await page.mouse.move(0, 0);
+    await expect(plot).toHaveScreenshot('spectral-rest-frame-observed.png');
+
+    await page
+        .getByTestId('spectral-profiler-0-header-settings-button')
+        .click();
+    await page.getByRole('tab', { name: 'Conversion', exact: true }).click();
+    const xToggle = page.getByTestId(
+        'spectral-profiler-x-axis-rest-frame-toggle',
+    );
+    const yToggle = page.getByTestId(
+        'spectral-profiler-y-axis-rest-frame-toggle',
+    );
+    await xToggle.locator('..').click();
+    await expect(xToggle).toBeChecked();
+    await page
+        .getByTestId('spectral-profiler-shift-mode-dropdown')
+        .selectOption({ label: 'Redshift (z)' });
+    const redshift = page.getByTestId('spectral-profiler-redshift-input');
+    await redshift.fill('1');
+    await redshift.press('Tab');
+    const correctedCoordinates = observed.coordinates[0].map((value: number) =>
+        expect.closeTo(value * 2, 6),
+    );
+    await expect
+        .poll(async () => (await spectralOverlay(page)).coordinates)
+        .toEqual([correctedCoordinates]);
+    expect((await spectralOverlay(page)).series).toEqual([nativeValues]);
+    await expect(yToggle).not.toBeChecked();
+    await yToggle.locator('..').click();
+    await expect(yToggle).toBeChecked();
+    const correctedValues = nativeValues.map((value) => value / 2);
+    await expect
+        .poll(async () => (await spectralOverlay(page)).series)
+        .toEqual([correctedValues]);
+
+    // Invalid input must fall back to the observed profile and allow recovery.
+    await redshift.fill('-2');
+    await redshift.press('Tab');
+    await expect(
+        page.getByText(/Correction is temporarily using z = 0/),
+    ).toBeVisible();
+    await expect
+        .poll(async () => (await spectralOverlay(page)).series)
+        .toEqual([nativeValues]);
+    expect((await spectralOverlay(page)).coordinates).toEqual(
+        observed.coordinates,
+    );
+    await redshift.fill('1');
+    await redshift.press('Tab');
+    await expect(
+        page.getByText(/Correction is temporarily using z = 0/),
+    ).toBeHidden();
+    await expect
+        .poll(async () => (await spectralOverlay(page)).series)
+        .toEqual([correctedValues]);
+    const corrected = await spectralOverlay(page);
+    expect(corrected.coordinates).toEqual([correctedCoordinates]);
+    expect(corrected.xLabel).toBe('[LSRK] Frequency (GHz) (rest frame)');
+    expect(corrected.yLabel).toBe('Value (Jy/beam) (rest frame)');
+    await carta.closeWidget('spectral-profiler-0-floating-settings');
+    await page.mouse.move(0, 0);
+    await expectOverlayRgb(page, false);
+    await expect(plot).toHaveScreenshot('spectral-rest-frame-corrected.png');
+
+    await plot.hover();
+    const pending = page.waitForEvent('download');
+    await plot
+        .locator('.profiler-toolbar a')
+        .filter({ has: page.locator('[data-icon="th"]') })
+        .click();
+    const download = await pending;
+    const tsv = await readFile((await download.path())!, 'utf8');
+    expect(tsv).toContain('x-axis spectral coordinate: rest frame');
+    expect(tsv).toContain('F_nu,rest = F_nu,observed / (1 + z)');
+    const rows = tsv
+        .trim()
+        .split('\n')
+        .filter((line) => !line.startsWith('#'))
+        .map((line) => line.split('\t').map(Number));
+    expect(rows).toHaveLength(5);
+    rows.forEach(([x, y], index) => {
+        expect(x).toBeCloseTo(observed.coordinates[0][index] * 2, 6);
+        expect(y).toBeCloseTo(correctedValues[index], 6);
+    });
+
+    await page.mouse.move(0, 0);
+    await page
+        .getByTestId('spectral-profiler-0-header-settings-button')
+        .click();
+    await xToggle.locator('..').click();
+    await expect(xToggle).not.toBeChecked();
+    await expect(yToggle).toBeChecked();
+    await expect
+        .poll(async () => (await spectralOverlay(page)).coordinates)
+        .toEqual(observed.coordinates);
+    expect((await spectralOverlay(page)).series).toEqual([correctedValues]);
+    await yToggle.locator('..').click();
+    await expect(yToggle).not.toBeChecked();
+    await expect
+        .poll(async () => (await spectralOverlay(page)).series)
+        .toEqual([nativeValues]);
+    expect((await spectralOverlay(page)).xLabel).toBe(observed.xLabel);
+    expect((await spectralOverlay(page)).yLabel).toBe(observed.yLabel);
+    await expect(redshift).toBeHidden();
+    await carta.closeWidget('spectral-profiler-0-floating-settings');
+    await page.mouse.move(0, 0);
+    await expect(plot).toHaveScreenshot('spectral-rest-frame-observed.png');
+    await page.getByTestId('viewer-div').screenshot({
+        path: testInfo.outputPath('spectral-rest-frame-viewer.png'),
+    });
+});
+
+test.describe('Spectral flux density unit conversion', () => {
+    for (const source of ['pixel', 'beam', 'k']) {
+        test(`Integrates ${source} intensities once after unit conversion`, async ({
+            page,
+        }, testInfo) => {
+            test.setTimeout(90_000);
+            page.setDefaultTimeout(10_000);
+            const { widget } = await openFluxProfile(
+                page,
+                `flux-${source}.fits`,
+            );
+            const statistic = widget.getByTestId(
+                'spectral-profiler-statistic-dropdown',
+            );
+            await statistic.click();
+            await page
+                .getByRole('menuitem', { name: 'Sum', exact: true })
+                .press('Enter');
+            await expect
+                .poll(async () => (await fluxProfile(page)).values.length)
+                .toBe(5);
+            const summed = (await fluxProfile(page)).values as number[];
+            expect(
+                summed.every((value) => Number.isFinite(value) && value > 0),
+            ).toBe(true);
+            await statistic.click();
+            await page
+                .getByRole('menuitem', { name: 'FluxDensity', exact: true })
+                .press('Enter');
+            const pixelArea = 3.6 * 7.2;
+            const beamArea = (Math.PI / (4 * Math.log(2))) * 10.8 * 7.2;
+            const nativeUnit =
+                source === 'pixel'
+                    ? 'Jy/pixel'
+                    : source === 'beam'
+                      ? 'Jy/beam'
+                      : 'K';
+            const targets =
+                source === 'pixel'
+                    ? ['Jy/arcsec^2', 'MJy/sr', nativeUnit]
+                    : source === 'beam'
+                      ? ['Jy/arcsec^2', 'MJy/sr', 'K', nativeUnit]
+                      : ['mK', 'Jy/beam', nativeUnit];
+            for (const unit of targets) {
+                await page
+                    .getByTestId('spectral-profiler-0-header-settings-button')
+                    .click();
+                await page
+                    .getByTestId(
+                        'spectral-profiler-settings-intensity-unit-dropdown',
+                    )
+                    .selectOption(unit);
+                await page
+                    .locator(
+                        '[data-testid^="spectral-profiler-0-floating-settings-"][data-testid$="-header-close-button"]',
+                    )
+                    .click();
+                const expected = summed.map((sum, index) => {
+                    const frequency = 1e9 * (1 - index / 299792.458);
+                    const jyPerKPerSteradian =
+                        ((2 * 1.380649e-23 * frequency ** 2) / 299792458 ** 2) *
+                        1e26;
+                    const pixelSteradians =
+                        pixelArea * (Math.PI / (180 * 3600)) ** 2;
+                    if (source === 'k')
+                        return (
+                            sum *
+                            (unit === 'Jy/beam'
+                                ? jyPerKPerSteradian * pixelSteradians
+                                : pixelArea * (unit === 'mK' ? 1000 : 1))
+                        );
+                    if (source === 'pixel')
+                        return sum * (unit === 'MJy/sr' ? 1e-6 : 1);
+                    if (unit === 'K')
+                        return (
+                            (sum /
+                                jyPerKPerSteradian /
+                                (beamArea * (Math.PI / (180 * 3600)) ** 2)) *
+                            pixelArea
+                        );
+                    return (
+                        ((sum * pixelArea) / beamArea) *
+                        (unit === 'MJy/sr' ? 1e-6 : 1)
+                    );
+                });
+                // CARTA uses the rounded 1.222e6 Rayleigh–Jeans coefficient.
+                const tolerance =
+                    (source === 'beam' && unit === 'K') ||
+                    (source === 'k' && unit === 'Jy/beam')
+                        ? 2e-4
+                        : 1e-5;
+                await expect
+                    .poll(
+                        async () => {
+                            const { values } = await fluxProfile(page);
+                            return (
+                                values.length === 5 &&
+                                values.every(
+                                    (value: number, index: number) =>
+                                        Math.abs(value / expected[index] - 1) <
+                                        tolerance,
+                                )
+                            );
+                        },
+                        { message: `${nativeUnit} to ${unit} integrated flux` },
+                    )
+                    .toBe(true);
+                expect((await fluxProfile(page)).derived).toBe(
+                    unit !== nativeUnit && unit !== 'mK',
+                );
+                if (unit === 'mK')
+                    expect((await fluxProfile(page)).label).toContain(
+                        'mK*arcsec^2',
+                    );
+                await page.mouse.move(0, 0);
+                await expect(
+                    widget.locator('.line-plot-component'),
+                ).toHaveScreenshot(
+                    `flux-${source}-${unit.replaceAll('/', '-').replaceAll('^', '')}.png`,
+                );
+            }
+            const plot = widget.locator('.line-plot-component');
+            await plot.hover();
+            const pending = page.waitForEvent('download');
+            await plot
+                .locator('.profiler-toolbar a')
+                .filter({ has: page.locator('[data-icon="th"]') })
+                .click();
+            const download = await pending;
+            const rows = (await readFile((await download.path())!, 'utf8'))
+                .trim()
+                .split('\n')
+                .filter((line) => !line.startsWith('#'))
+                .map((line) => Number(line.split('\t')[1]));
+            const displayed = (await fluxProfile(page)).values;
+            expect(rows).toHaveLength(5);
+            rows.forEach((value, index) =>
+                expect(value).toBeCloseTo(displayed[index], 4),
+            );
+            await page.getByTestId('viewer-div').screenshot({
+                path: testInfo.outputPath('flux-density-viewer.png'),
+            });
+        });
+    }
+
+    test('Does not substitute backend flux when converted flux lacks pixel metadata', async ({
+        page,
+    }, testInfo) => {
+        test.setTimeout(60_000);
+        page.setDefaultTimeout(10_000);
+        const { carta, widget } = await openFluxProfile(
+            page,
+            'flux-no-pixels.fits',
+        );
+        expect(
+            await page.evaluate(
+                () => (window as any).app.activeFrame.pixelUnitSizeArcsec,
+            ),
+        ).toBeNull();
+        await widget
+            .getByTestId('spectral-profiler-statistic-dropdown')
+            .click();
+        await page
+            .getByRole('menuitem', { name: 'FluxDensity', exact: true })
+            .press('Enter');
+        await page
+            .getByTestId('spectral-profiler-0-header-settings-button')
+            .click();
+        const units = page.getByTestId(
+            'spectral-profiler-settings-intensity-unit-dropdown',
+        );
+        await units.selectOption('K');
+        await page
+            .locator(
+                '[data-testid^="spectral-profiler-0-floating-settings-"][data-testid$="-header-close-button"]',
+            )
+            .click();
+        await expect
+            .poll(() =>
+                page.evaluate(() => {
+                    const store = (
+                        window as any
+                    ).app.widgetsStore.spectralProfileWidgets.get(
+                        'spectral-profiler-0',
+                    );
+                    return (
+                        store.profileSelectionStore.profiles[0]?.data?.values ??
+                        null
+                    );
+                }),
+            )
+            .toBeNull();
+        await expect
+            .poll(async () => (await fluxProfile(page)).derived)
+            .toBe(true);
+        await expect
+            .poll(async () => (await fluxProfile(page)).progress)
+            .toBe(1);
+        expect((await fluxProfile(page)).unavailable).toBe(true);
+        await expect
+            .poll(async () => (await fluxProfile(page)).values.length)
+            .toBe(0);
+        await expect(widget.locator('.line-plot-component')).toHaveScreenshot(
+            'flux-missing-pixels.png',
+        );
+        await page.getByTestId('viewer-div').screenshot({
+            path: testInfo.outputPath('flux-missing-pixels-viewer.png'),
+        });
+        // Loading a calibrated image restores the same profiler after the failure.
+        await carta.loadImage('flux-beam.fits', true);
+        await widget.getByTestId('spectral-profiler-image-dropdown').click();
+        await page
+            .getByRole('menuitem', { name: '1: flux-beam.fits', exact: true })
+            .press('Enter');
+        await page.evaluate(() => {
+            const frame = (window as any).app.activeFrame;
+            frame.setCursorPosition({ x: 8, y: 8 });
+            frame.updateCursorRegion({ x: 8, y: 8 });
+        });
+        await widget.getByTestId('spectral-profiler-region-dropdown').click();
+        await page
+            .getByRole('menuitem', { name: 'Cursor', exact: true })
+            .press('Enter');
+        await expect(
+            widget.getByTestId('spectral-profiler-statistic-dropdown'),
+        ).toBeDisabled();
+        await expect
+            .poll(async () => (await fluxProfile(page)).values.length)
+            .toBe(5);
+        expect((await fluxProfile(page)).values.every(Number.isFinite)).toBe(
+            true,
         );
     });
 });

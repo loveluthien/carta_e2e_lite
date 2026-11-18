@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test';
 import {
     existsSync,
+    mkdirSync,
+    mkdtempSync,
+    utimesSync,
+    writeFileSync,
     readFileSync,
     readdirSync,
     rmSync,
@@ -15,6 +19,7 @@ import {
     LayoutName,
     PlaywrightDevPage,
     pixel,
+    renderedRgb,
 } from '../utilities';
 
 const directory = fixtureBrowserPath;
@@ -549,5 +554,384 @@ for (const { name, width, height, depth, bitpix, dataType, cursor, rgb } of [
             );
         });
         expect(samples).toEqual(rgb);
+    });
+}
+
+// PR #3027: blank keyword cards must remain visible without poisoning AST WCS.
+for (const kind of ['cube', 'yx', 'swapped', 'pv'] as const) {
+    test(`Blank FITS keywords preserve ${kind} WCS and rendered profiles`, async ({
+        page,
+    }) => {
+        test.setTimeout(60_000);
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.setTestPreferences();
+        const coordinates = () =>
+            page.evaluate(() => {
+                const frame = (window as any).app.activeFrame;
+                return {
+                    pv: frame.isPVImage,
+                    yx: frame.isYX,
+                    swapped: frame.isSwappedZ,
+                    hasWcs: Boolean(frame.wcsInfo),
+                    points: [
+                        { x: 1, y: 2 },
+                        { x: 3, y: 4 },
+                    ].map((point) => frame.getCursorInfo(point).posWCS),
+                };
+            });
+        let expectedCoordinates: Awaited<ReturnType<typeof coordinates>>;
+        let expectedRgb: number[];
+        let expectedPixel: number;
+        let expectedProfile: number[];
+        const profileAxis = kind === 'swapped' ? 'y' : 'x';
+        const profile = () =>
+            page.evaluate((axis) => {
+                const app = (window as any).app;
+                const frame = app.activeFrame;
+                return Array.from(
+                    app.spatialProfiles
+                        .get(`${frame.frameInfo.fileId}-0`)
+                        ?.getProfile(axis)?.values ?? [],
+                ) as number[];
+            }, profileAxis);
+        for (const variant of ['clean', 'blank']) {
+            await carta.loadImage(`wcs-${kind}-${variant}.fits`);
+            await carta.applyLayout(LayoutName.Default);
+            await page.mouse.move(0, 0);
+            await page.evaluate(() => {
+                const app = (window as any).app;
+                app.overlaySettings.grid.setVisible(true);
+                app.activeFrame.setCursorPosition({ x: 3, y: 4 });
+                app.activeFrame.updateCursorRegion({ x: 3, y: 4 });
+            });
+            const state = await coordinates();
+            expect(state).toMatchObject({
+                pv: kind === 'pv',
+                yx: kind === 'yx',
+                swapped: kind === 'swapped' || kind === 'pv',
+                hasWcs: true,
+            });
+            for (const point of state.points) {
+                expect(point).toBeTruthy();
+                expect(Number.isFinite(point?.x)).toBe(true);
+                expect(Number.isFinite(point?.y)).toBe(true);
+            }
+            expect(state.points[0]).not.toEqual(state.points[1]);
+            await expect
+                .poll(async () => (await renderedRgb(page))[3])
+                .toBe(255);
+            await expect
+                .poll(() =>
+                    page.evaluate(() => {
+                        const app = (window as any).app;
+                        const profile = app.spatialProfiles.get(
+                            `${app.activeFrame.frameInfo.fileId}-0`,
+                        );
+                        return { x: profile?.x, y: profile?.y };
+                    }),
+                )
+                .toEqual({ x: 3, y: 4 });
+            await expect.poll(profile).toHaveLength(16);
+            const value = await pixel(page, 3, 4);
+            expect(Number.isFinite(value)).toBe(true);
+            if (variant === 'clean') {
+                expectedCoordinates = state;
+                expectedRgb = await renderedRgb(page);
+                expectedPixel = value;
+                expectedProfile = await profile();
+                expect(expectedProfile.some(Number.isFinite)).toBe(true);
+                continue;
+            }
+            expect(state).toEqual(expectedCoordinates!);
+            await expect.poll(() => renderedRgb(page)).toEqual(expectedRgb!);
+            expect(value).toBeCloseTo(expectedPixel!, 5);
+            await expect.poll(profile).toEqual(expectedProfile!);
+            expect(
+                await page.evaluate(() =>
+                    (
+                        window as any
+                    ).app.activeFrame.frameInfo.fileInfoExtended.headerEntries.some(
+                        (entry: any) => !entry.name?.trim(),
+                    ),
+                ),
+            ).toBe(true);
+            await carta.selectMenuItem('View', 'File Header');
+            const header = page.locator('.file-info-dialog');
+            await expect(header).toContainText('PR3027 blank-keyword');
+            await carta.closeDialog('file-info-dialog');
+            await expect(header).toBeHidden();
+            await page.mouse.move(0, 0);
+            await expect(
+                page.getByTestId('viewer-div').locator('.image-ratio-popup'),
+            ).toHaveCSS('opacity', '0');
+            await expect(page.getByTestId('viewer-div')).toHaveScreenshot(
+                `wcs-${kind}-blank-viewer.png`,
+            );
+            await expect(
+                page
+                    .getByTestId(
+                        `spatial-profiler-${profileAxis === 'x' ? 0 : 1}-content`,
+                    )
+                    .locator('.profile-plot'),
+            ).toHaveScreenshot(`wcs-${kind}-blank-profile.png`);
+        }
+    });
+}
+
+// Real backend file lists encode sizes/dates as protobuf Longs, even for tiny files.
+function makeSortingFiles(catalog: boolean) {
+    const root = mkdtempSync(path.join(path.dirname(fixtureFolder), 'sort-'));
+    const names = ['middle-small', 'zeta-medium', 'alpha-large'].map(
+        (name) => `${name}.${catalog ? 'vot' : 'fits'}`,
+    );
+    const dates = [900_000_000, 1_500_000_000, 1_000_000_000];
+    for (const [index, name] of names.entries()) {
+        let data: Buffer;
+        if (catalog) {
+            const table = readFileSync(
+                path.join(fixtureFolder, 'catalogs/catalog-sky.vot'),
+            );
+            data = Buffer.alloc([9000, 75000, 1800000][index], ' ');
+            table.copy(data);
+        } else {
+            const cube = readFileSync(path.join(fixtureFolder, 'cube.fits'));
+            const channels = [5, 65, 1750][index];
+            data = Buffer.alloc(
+                2880 + Math.ceil((channels * 1024) / 2880) * 2880,
+            );
+            cube.copy(data, 0, 0, 2880);
+            const offset = data.indexOf('NAXIS3  ');
+            data.write(
+                `NAXIS3  = ${String(channels).padStart(20)}`.padEnd(80),
+                offset,
+                'ascii',
+            );
+            for (let z = 0; z < channels; z++)
+                cube.copy(
+                    data,
+                    2880 + z * 1024,
+                    2880 + (z % 5) * 1024,
+                    2880 + ((z % 5) + 1) * 1024,
+                );
+        }
+        writeFileSync(path.join(root, name), data);
+        utimesSync(path.join(root, name), dates[index], dates[index]);
+    }
+    const folders = ['dir-c-one', 'dir-a-two', 'dir-b-ten'];
+    for (const [index, folder] of folders.entries()) {
+        const dir = path.join(root, folder);
+        mkdirSync(dir);
+        for (let item = 0; item < [1, 2, 10][index]; item++)
+            writeFileSync(path.join(dir, `item-${item}.txt`), 'fixture');
+        utimesSync(dir, dates[index], dates[index]);
+    }
+    return { root, names, folders };
+}
+
+for (const catalog of [false, true]) {
+    test(`${catalog ? 'Catalog' : 'Image'} browser loads the intended row after sorting and filtering`, async ({
+        page,
+    }, testInfo) => {
+        test.setTimeout(90_000);
+        page.setDefaultTimeout(10_000);
+        const files = makeSortingFiles(catalog);
+        try {
+            const carta = new PlaywrightDevPage(page);
+            await carta.goto();
+            await carta.setTestPreferences();
+            if (catalog) {
+                await carta.loadImage('cube.fits');
+                await carta.selectMenuItem('File', 'Import Catalog');
+            }
+            const browser = page.getByTestId('file-browser-dialog');
+            await browser.locator('.edit-path-button').click();
+            const directory = browser.getByPlaceholder(
+                'Input directory path with respect to the top level folder',
+            );
+            await directory.fill(
+                `${path.posix.dirname(fixtureBrowserPath)}/${path.basename(files.root)}`,
+            );
+            await directory.press('Enter');
+            const entries = browser.locator(
+                '.filename-cell .cell-text, .folder-cell .cell-text',
+            );
+            await expect(entries).toHaveCount(6);
+            await expect(
+                browser.getByText('1.8 MB', { exact: true }),
+            ).toBeVisible();
+            const size = browser
+                .locator('.bp6-table-quadrant-top .sort-label')
+                .filter({ hasText: /^Size$/ });
+            await size.click();
+            await expect(entries).toHaveText([
+                ...files.folders,
+                ...files.names,
+            ]);
+            await expect(
+                browser
+                    .locator('.bp6-table-quadrant-top .sort-label')
+                    .filter({ hasText: /^Size$/ })
+                    .locator('[data-icon="sort-asc"]'),
+            ).toBeVisible();
+            await size.click();
+            await expect(size.locator('[data-icon="sort-desc"]')).toBeVisible();
+
+            const date = browser
+                .locator('.bp6-table-quadrant-top .sort-label')
+                .filter({ hasText: /^Date$/ });
+            // FileListTableComponent.test.ts owns the numeric sort matrix.
+            // Here, exercise header wiring and load from the resulting table.
+            await date.click();
+            await expect(date.locator('[data-icon="sort-asc"]')).toBeVisible();
+            await date.click();
+            await expect(date.locator('[data-icon="sort-desc"]')).toBeVisible();
+            await size.click();
+            await expect(entries).toHaveText([
+                ...files.folders,
+                ...files.names,
+            ]);
+            const filter = browser.getByRole('textbox', {
+                name: 'Filter by filename with fuzzy',
+            });
+            await filter.fill('no-matching-sort-file');
+            await filter.press('Enter');
+            await expect(
+                browser.getByText('No results', { exact: true }),
+            ).toBeVisible();
+            await expect(
+                browser.getByRole('button', {
+                    name: catalog ? 'Load catalog' : 'Load',
+                    exact: true,
+                }),
+            ).toBeDisabled();
+            await filter.fill('');
+            await filter.press('Enter');
+            await expect(entries).toHaveText([
+                ...files.folders,
+                ...files.names,
+            ]);
+            await browser.screenshot({
+                path: testInfo.outputPath('sorted-file-browser.png'),
+            });
+            await browser.getByText(files.names[0], { exact: true }).click();
+            await browser
+                .getByRole('button', {
+                    name: catalog ? 'Load catalog' : 'Load',
+                    exact: true,
+                })
+                .click();
+            await expect(browser).toBeHidden();
+            if (catalog) {
+                const widget = page
+                    .locator('.catalog-overlay')
+                    .filter({ has: page.getByTestId('catalog-file-dropdown') });
+                await widget.getByTestId('catalog-file-dropdown').click();
+                await expect(
+                    page.getByRole('menuitem', { name: /middle-small\.vot/ }),
+                ).toBeVisible();
+                await page.keyboard.press('Escape');
+                await expect(
+                    widget.getByTestId('catalog-table-filtering-info'),
+                ).toContainText('total 5 entries');
+                await widget.getByTestId('catalog-plot-button').click();
+                await expect
+                    .poll(() =>
+                        page.evaluate(() => {
+                            const store = (window as any).app.catalogStore;
+                            const points = store.catalogGLData.get(
+                                store.activeCatalogFiles.at(-1),
+                            );
+                            return Array.from(points?.x ?? []).filter(
+                                (x: number, index) =>
+                                    x >= 0 &&
+                                    x < 16 &&
+                                    points.y[index] >= 0 &&
+                                    points.y[index] < 16,
+                            ).length;
+                        }),
+                    )
+                    .toBe(4);
+                await expect
+                    .poll(() =>
+                        page
+                            .locator('#catalog-canvas')
+                            .evaluate((canvas: HTMLCanvasElement) => {
+                                const copy = document.createElement('canvas');
+                                copy.width = canvas.width;
+                                copy.height = canvas.height;
+                                const ctx = copy.getContext('2d')!;
+                                ctx.drawImage(canvas, 0, 0);
+                                const pixels = ctx.getImageData(
+                                    0,
+                                    0,
+                                    copy.width,
+                                    copy.height,
+                                ).data;
+                                let count = 0;
+                                for (let i = 0; i < pixels.length; i += 4)
+                                    if (
+                                        pixels[i] === 0 &&
+                                        pixels[i + 1] === 163 &&
+                                        pixels[i + 2] === 150 &&
+                                        pixels[i + 3]
+                                    )
+                                        count++;
+                                return count;
+                            }),
+                    )
+                    .toBeGreaterThan(0);
+                await carta.closeWidget('catalog-overlay');
+            } else {
+                await expect
+                    .poll(() => getFrames(page))
+                    .toMatchObject([
+                        {
+                            filename: files.names[0],
+                            width: 16,
+                            height: 16,
+                            channels: 5,
+                        },
+                    ]);
+            }
+            await page.evaluate(() => {
+                const frame = (window as any).app.activeFrame;
+                frame.setCursorPosition({ x: 8, y: 8 });
+                frame.updateCursorRegion({ x: 8, y: 8 });
+            });
+            await expect
+                .poll(() =>
+                    page.evaluate(() => {
+                        const app = (window as any).app;
+                        const profile = app.spatialProfiles.get(
+                            `${app.activeFrame.frameInfo.fileId}-0`,
+                        );
+                        return profile?.x === 8 && profile?.y === 8
+                            ? Array.from(profile.getProfile('x')?.values ?? [])
+                            : [];
+                    }),
+                )
+                .toEqual(
+                    Array.from({ length: 16 }, (_, x) => (x === 2 ? -3 : 1.5)),
+                );
+            await page.mouse.move(0, 0);
+            await expect(page.locator('.image-ratio-popup')).toHaveCSS(
+                'opacity',
+                '0',
+            );
+            await expect
+                .poll(async () => (await renderedRgb(page))[3])
+                .toBe(255);
+            await expect(page.getByTestId('viewer-div')).toHaveScreenshot(
+                `sorted-${catalog ? 'catalog' : 'image'}-viewer.png`,
+            );
+            await expect(
+                page.locator('.spatial-profiler-widget .profile-plot').first(),
+            ).toHaveScreenshot(
+                `sorted-${catalog ? 'catalog' : 'image'}-spatial-profile.png`,
+            );
+        } finally {
+            rmSync(files.root, { recursive: true, force: true });
+        }
     });
 }

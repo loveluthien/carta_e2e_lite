@@ -1,6 +1,6 @@
 # Profilers test plan
 
-**Source:** [`tests/Profilers.spec.ts`](../tests/Profilers.spec.ts) · **Cases:** 13
+**Source:** [`tests/Profilers.spec.ts`](../tests/Profilers.spec.ts) · **Cases:** 27
 
 Spatial and spectral profiles, formatting, smoothing, fitting and viewer connection.
 
@@ -31,6 +31,20 @@ Spatial and spectral profiles, formatting, smoothing, fitting and viewer connect
 | [spatial matching moves the viewer cursor and X profile with the reference](../tests/Profilers.spec.ts)         | Match the shifted cube in XY, then move the reference center and cursor.                                                             | Target WCS center/cursor follow; X profile readout changes to 3.25 K; viewer and X profile PNGs match.                                                     |
 | [spectral matching moves the viewer channel and spectral marker with the reference](../tests/Profilers.spec.ts) | Leave the shifted cube unmatched at channel 0, set reference to channel 4, then enable Z matching.                                   | Target maps to channel 2; viewer reads 11 K; spectral series is `[2.75, 5.5, 11, 22, 44]`; viewer and spectral plot PNGs match.                            |
 
+## Simultaneous spectral profiles
+
+- **Overlays spectrally matched images and removes an unmatched image:** use `cube.fits` and `matching-cube.fits`, enable XY and Z matching in Image List, then enable Image mode and select both files. At cursor `(8,8)`, require two backend spectra `[1.5, 3, 6, 12, 24]` and `[3, 6, 12, 24, 48]`, with radio velocity axes `[0,1,2,3,4]` and `[2,3,4,5,6]` km/s and correct source labels. Disable Z matching and require only the reference spectrum to remain. Compare overlay and unmatched plot PNGs and save the viewer PNG.
+- **Overlays multiple regions and removes a selected region:** create point regions `(8,4)` and `(8,12)` in `cube.fits`; enable Region mode and select both. Require separate labeled spectra `[1.25, 2.5, 5, 10, 20]` and `[1.75, 3.5, 7, 14, 28]`. Deselect Region 2 and attempt to deselect the final Region 1; its spectrum must remain. Compare overlay and remaining-region plot PNGs and save the viewer PNG.
+- **Overlays multiple statistics and handles an unsupported cursor profile:** use a rectangle covering pixels x=6..10 and y=4..12 in `cube.fits`. Enable Statistic mode and select Mean and Max together. Require labeled spectra `[1.5, 3, 6, 12, 24]` and `[1.75, 3.5, 7, 14, 28]`. Remove Max and attempt to remove the final Mean; Mean must remain. Switching to Cursor disables the statistic menu and yields a single Sum spectrum; returning to Region 1 restores Mean and its rendered plot. Compare overlay and remaining-statistic PNGs and save the viewer PNG.
+- All three cases inspect the actual rendered canvas RGB values: blue and orange curves must be present together, then orange must disappear when its series is removed. These tests cover UI selection, backend profiles and rendering together; frontend unit tests retain profile naming rules.
+
+## Profiler export filenames
+
+- Six independent cases cover PNG and TSV downloads for spatial X, spatial Y and spectral Z profiles using `cube.fits` at cursor `(8,8)`.
+- Hover each plot to reveal its export buttons. Require the full source, content, `YYYY-MM-DD-HH-mm-ss` timestamp and correct extension, with no extra suffix.
+- Spatial names use `cube.fits-X-profile-...` and `cube.fits-Y-profile-...`. Spectral PNG and TSV both use `cube.fits-Z-profile-Cursor-Statistic_Sum-Coordinate_Current-...`, following the unified export naming in PR #3025.
+- Verify PNG signatures and TSV sample counts (16 spatial, 5 spectral) with finite values. Save exported files and rendered profiler/viewer PNGs as artifacts.
+
 ## Run
 
 ```sh
@@ -40,3 +54,23 @@ npm test -- --project=test-group5 tests/Profilers.spec.ts
 ## Coverage additions
 
 Create the spectral profiler through Widgets/Profiles and select radio velocity in its Conversion settings. Mock Splatalogue, fail first query, retry with one known molecular line at 999.993328718096 MHz. Apply a species filter with no matches, then reset it and restore the result. Select/Plot into the profiler, assert 2 km/s and expected green RGB, capture PNG, Clear plot and verify no remaining markers or green pixels.
+
+## Rest-frame coordinate and flux-density corrections
+
+- **Spectral rest-frame controls correct coordinates and flux density and restore the observed profile:** load `flux-beam.fits` at cursor `(8,8)` and record the five-channel observed frequency spectrum `[1.5, 3, 6, 12, 24]` Jy/beam. Use the Conversion controls to enable X-axis correction and enter z=1; frequencies double while intensities stay unchanged. Enable Y-axis correction and require intensities to halve, with rest-frame labels on both axes.
+- Enter invalid z=-2 and require a visible validation message plus the original observed coordinates and intensities. Restore z=1 and require the corrected plot to recover. Compare observed and corrected PNG baselines and inspect blue curve RGB values.
+- Export TSV and check all five corrected frequency/intensity pairs and the rest-frame coordinate and F_nu scaling metadata. Disable X while retaining Y to verify independent controls, then disable Y; axis labels, plotted values and the observed PNG must return to their original state. Save a viewer PNG.
+- The frontend unit tests retain the coordinate-convention and Jacobian matrix. This E2E case exercises controls, backend FITS values, rendering, validation recovery and actual downloaded data together.
+
+## Converted flux density regression (PR #2925)
+
+Four cases reuse the generated five-channel cube pixels with new headers. Run `node test_data/create-flux-density.mjs` to regenerate `flux-k.fits`, `flux-pixel.fits`, `flux-beam.fits`, and `flux-no-pixels.fits`. Pixels are 3.6 × 7.2 arcsec and the Gaussian beam is 10.8 × 7.2 arcsec. The missing-pixel variant omits CRPIX1/2, which CARTA requires to calculate angular pixel sizes through WCS. Its spectral and beam metadata remain available.
+
+- Select a rectangular region and record its native Sum spectrum. Check all five plotted FluxDensity channels against independently calculated pixel/beam integration factors and the Rayleigh–Jeans conversion at each channel frequency, with relative tolerance 1e-5 (2e-4 for the rounded Rayleigh–Jeans coefficient).
+- Jy/pixel → Jy/arcsec² must preserve integrated Jy; MJy/sr gives the corresponding integrated MJy. Return to the native unit to catch stale conversion state.
+- Jy/beam → Jy/arcsec² or MJy/sr uses pixel area divided by Gaussian beam area. Conversion to K must yield K·arcsec², without applying the intensity conversion twice.
+- K → mK scales integrated values by 1000 and retains `mK*arcsec^2` in the plotted axis label. K → Jy/beam uses frequency-dependent conversion; returning to K restores the native integrated spectrum.
+- Without pixel metadata, a converted Jy/beam → K flux profile must remain unavailable rather than use backend flux in the wrong unit. Wait for completed Sum data, require unavailable plotted values, then append a calibrated image and recover a finite Sum spectrum in the same profiler.
+- Compare profile PNG baselines after each conversion and capture the viewer with settings closed. Export the recovered native spectrum and verify all five TSV values match the plotted values.
+
+The frontend unit tests retain the conversion coefficient matrix. These E2E cases exercise real FITS metadata, backend statistics, region selection, unit menus, plotted series and exports together.
