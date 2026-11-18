@@ -893,7 +893,7 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
                     ?.previewFrame?.renderConfig.colorMap ?? null,
         );
 
-    test('Restores the layout when the PV Preview Viewer is docked, and shows the viewer floating again', async ({
+    test('Restores a docked PV Preview Viewer in its place, and shows the preview in it again', async ({
         page,
     }) => {
         test.setTimeout(120_000);
@@ -946,10 +946,23 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
             return ids;
         };
         const workspace = await save(page, database);
-        expect(componentIds(workspace.layout)).not.toContainEqual(
-            expect.stringMatching(/pv-preview/),
-        );
+        expect(componentIds(workspace.layout)).toContain('pv-preview');
         expect(componentIds(workspace.layout)).toContain('render-config');
+        const findViewer = (node: any): any => {
+            if (!node || typeof node !== 'object') return undefined;
+            if (node.type === 'component' && node.id === 'pv-preview')
+                return node;
+            for (const child of Array.isArray(node.content)
+                ? node.content
+                : []) {
+                const found = findViewer(child);
+                if (found) return found;
+            }
+            return undefined;
+        };
+        expect(findViewer(workspace.layout.docked).widgetSettings).toEqual({
+            pvGeneratorId: expect.stringMatching(/^pv-generator/),
+        });
 
         // Change the layout, so that a layout that is not restored would show.
         await onApp(page, (app) => app.layoutStore.applyLayout('Cube View'));
@@ -957,18 +970,75 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
 
         expect(await workspaceWarnings(page)).toEqual([]);
         await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
-        expect(
-            await onApp(page, (app) =>
-                app.widgetsStore.floatingWidgets.some(
+        // The viewer is docked where it was, shows the preview, and does not open a floating viewer too.
+        const viewer = await onApp(page, (app) => {
+            let tab: any;
+            app.layoutStore.layoutModel.visitNodes((node: any) => {
+                if (
+                    node.getType() === 'tab' &&
+                    node.getComponent() === 'pv-preview'
+                )
+                    tab = node;
+            });
+            const generatorId = tab?.getConfig()?.id;
+            return {
+                generatorId,
+                hasPreview:
+                    !!app.widgetsStore.pvGeneratorWidgets.get(generatorId)
+                        ?.previewFrame,
+                floating: app.widgetsStore.floatingWidgets.filter(
                     (widget: any) => widget.type === 'pv-preview',
-                ),
-            ),
-        ).toBe(true);
+                ).length,
+            };
+        });
+        expect(viewer).toEqual({
+            generatorId: expect.stringMatching(/^pv-generator-\d+$/),
+            hasPreview: true,
+            floating: 0,
+        });
+        // The preview fits the docked viewer, not the default size of a floating viewer.
+        expect(
+            await onApp(page, (app) => {
+                const store = [
+                    ...app.widgetsStore.pvGeneratorWidgets.values(),
+                ][0];
+                return [
+                    store.previewFullViewWidth,
+                    store.previewFullViewHeight,
+                ];
+            }),
+        ).not.toEqual([550, 620]);
         // The docked widgets are the ones that the workspace saved.
         const restored = await onApp(page, (app) =>
             app.layoutStore.currentLayoutConfig('workspace'),
         );
         expect(componentIds(restored)).toEqual(componentIds(workspace.layout));
+    });
+
+    test('Opens the cube with its world coordinates when the PV preview was in front', async ({
+        page,
+    }) => {
+        test.setTimeout(120_000);
+        await startPvPreview(page);
+        // Starting the preview put it in front, so the workspace closes the preview first when it opens.
+        expect(await onApp(page, (app) => app.activeFrame?.isPreview)).toBe(
+            true,
+        );
+        await save(page, database);
+
+        await openWorkspace(page);
+
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        expect(
+            await onApp(page, (app) => ({
+                isValidWcs: app.frames[0].isValidWcs,
+                spectralSystem: app.frames[0].spectralSystem,
+            })),
+        ).toEqual({
+            isValidWcs: true,
+            spectralSystem: expect.stringMatching(/\S/),
+        });
+        expect(await workspaceWarnings(page)).toEqual([]);
     });
 
     test('Keeps the restored WCS overlay when the PV preview is made again', async ({
@@ -1343,6 +1413,61 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
         expect(await state()).not.toEqual(before);
         await openWorkspace(page);
         expect(await state()).toEqual(before);
+    });
+
+    test('Opens the settings panel of an Image List on the Image List it belongs to, though the Image Lists get other layout IDs', async ({
+        page,
+    }) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+        // Open two floating Image Lists, close the first one and open the settings of the second one.
+        // A restore gives the second one the first free layout ID, which it did not have.
+        const shown = await onApp(page, (app) => {
+            const widgets = app.widgetsStore;
+            const before = new Set(widgets.layerListWidgets.keys());
+            widgets.createFloatingWidgetOfType('layer-list');
+            const first = [...widgets.layerListWidgets.keys()].find(
+                (id: string) => !before.has(id),
+            );
+            widgets.createFloatingWidgetOfType('layer-list');
+            const second = [...widgets.layerListWidgets.keys()].find(
+                (id: string) => !before.has(id) && id !== first,
+            );
+            widgets.removeFloatingWidget(first);
+            widgets.createFloatingSettingsWidget(
+                'Image List',
+                second,
+                'layer-list',
+            );
+            return {
+                second,
+                widgetId: widgets.layerListWidgets.get(second).widgetId,
+            };
+        });
+        const panelOwner = () =>
+            onApp(page, (app) => {
+                const widgets = app.widgetsStore;
+                const panel = widgets.floatingWidgets.find(
+                    (widget: any) =>
+                        widget.type === 'floating-settings' &&
+                        widget.parentType === 'layer-list',
+                );
+                return panel
+                    ? widgets.layerListWidgets.get(panel.parentId)?.widgetId
+                    : undefined;
+            });
+        expect(await panelOwner()).toBe(shown.widgetId);
+        await save(page, database);
+
+        await onApp(page, (app) => app.layoutStore.applyLayout('Default'));
+        await openWorkspace(page);
+
+        expect(await workspaceWarnings(page)).toEqual([]);
+        expect(
+            await onApp(page, (app) => [
+                ...app.widgetsStore.layerListWidgets.keys(),
+            ]),
+        ).not.toContain(shown.second);
+        expect(await panelOwner()).toBe(shown.widgetId);
     });
 
     test('Keeps the number formats of the WCS overlay when the WCS type preference of the opener gives other formats', async ({

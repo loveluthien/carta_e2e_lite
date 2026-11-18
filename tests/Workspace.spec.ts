@@ -2020,6 +2020,73 @@ app.updateActiveImageByFrame(first);
         await evidence(page, info, 'references-and-blend');
     });
 
+    test('Finishes opening a workspace whose contour and color blending settings leave out values, and reports a layer that could not be added', async ({
+        page,
+    }) => {
+        await load(page, 'catalog-image.fits', false, catalogFolder);
+        await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+        await new PlaywrightDevPage(page).fillSnippetInput(`
+const first = app.frames[0], second = app.frames[1];
+await app.setSpatialReference(first); await app.setSpatialMatchingEnabled(second, true);
+first.contourConfig.setContourConfiguration([0.001, 0.002], 0, 1);
+first.contourConfig.setThickness(3);
+first.applyContours();
+const blend = app.imageViewConfigStore.createColorBlending();
+while (blend.selectedFrames.length) blend.deleteSelectedFrame(0);
+blend.addSelectedFrame(second);
+blend.setAlpha(0, 0.8); blend.setAlpha(1, 0.25);
+app.updateActiveImageByFrame(first);
+`);
+        const workspace = await save(page, database);
+        expect(workspace.files[0].contourConfig).toMatchObject({
+            thickness: 3,
+        });
+        expect(workspace.colorBlendingImages[0].alpha).toEqual([0.8, 0.25]);
+        const state = () =>
+            page.evaluate(() => {
+                const app = (window as any).app;
+                const blend = app.imageViewConfigStore.colorBlendingImages[0];
+                return {
+                    frames: app.frames.length,
+                    contourVisible: app.frames[0]?.contourConfig.isVisible,
+                    thickness: app.frames[0]?.contourConfig.thickness,
+                    layers: blend?.selectedFrames.length,
+                    alpha: blend ? [...blend.alpha] : undefined,
+                };
+            });
+
+        // A hand-edited workspace leaves out the levels and the visibility of the contours, and the alphas of the blend.
+        const edited = database.copy('roundtrip', 'left-out');
+        delete edited.files[0].contourConfig.levels;
+        delete edited.files[0].contourConfig.visible;
+        delete edited.colorBlendingImages[0].alpha;
+        await openWorkspace(page, 'left-out');
+        expect(await state()).toEqual({
+            frames: 2,
+            contourVisible: true,
+            thickness: 3,
+            layers: 1,
+            alpha: [1, 1],
+        });
+        // The report lists the contours that were not turned on.
+        await page.getByTestId('workspace-restore-report-close-button').click();
+
+        // The second image is saved without its spatial match, so it cannot be a layer of the blend.
+        const unmatched = database.copy('roundtrip', 'unmatched');
+        delete unmatched.files[1].references.spatial;
+        await openWorkspace(page, 'unmatched');
+        expect(await state()).toMatchObject({
+            frames: 2,
+            layers: 0,
+            alpha: [0.8],
+        });
+        expect(await workspaceWarnings(page)).toContainEqual(
+            expect.stringContaining(
+                'Could not add catalog-image-shifted.fits as a layer of the color-blended image 2 in the Image List: it is not matched to the base layer',
+            ),
+        );
+    });
+
     // Restoring locks the UI with no Cancel, so these act through the UI only before or after a
     // restore and use the app API for anything that must happen while one runs.
     test('Restores the animator showing the step instead of the frame rate', async ({
@@ -4105,8 +4172,7 @@ blend.addSelectedFrame(app.frames[1]);
                     const w = app.widgetsStore.spectralProfileWidgets.get(
                         'spectral-profiler-0',
                     );
-                    // Fit the profile of region B. A workspace does not save the cursor position,
-                    // so the guesses of a cursor profile are not restored.
+                    // Fit the profile of region B, which the restore numbers again.
                     w.setRegionId(-1, saved.B);
                     const fitting = w.fittingStore;
                     fitting.setFunction(1); // Lorentzian
@@ -4217,6 +4283,113 @@ blend.addSelectedFrame(app.frames[1]);
                     };
                 },
             );
+
+        test('Keeps the fitting guesses of the profile at a frozen cursor, and the object name and center of the online query dialog', async ({
+            page,
+        }, info) => {
+            await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+            await page.evaluate(() =>
+                (window as any).app.widgetsStore.createFloatingWidgetOfType(
+                    'spectral-profiler',
+                ),
+            );
+            // Freeze the cursor on the image, away from the middle where a new image puts it.
+            const frozenAt = [30, 40];
+            await page.evaluate((position) => {
+                const app = (window as any).app;
+                const frame = app.activeFrame;
+                frame.setCursorPosition({ x: position[0], y: position[1] });
+                frame.updateCursorRegion({ x: position[0], y: position[1] });
+                app.setCursorFrozen(true);
+            }, frozenAt);
+            await expect
+                .poll(() =>
+                    page.evaluate(
+                        () =>
+                            (
+                                window as any
+                            ).app.widgetsStore.spectralProfileWidgets.get(
+                                'spectral-profiler-0',
+                            )?.plotData?.data[0]?.length ?? 0,
+                    ),
+                )
+                .toBeGreaterThan(1);
+            await page.evaluate(() => {
+                const fitting = (
+                    window as any
+                ).app.widgetsStore.spectralProfileWidgets.get(
+                    'spectral-profiler-0',
+                ).fittingStore;
+                fitting.setFunction(1); // Lorentzian
+                fitting.setContinuum(1); // 1st order
+                fitting.setYIntercept(0.01);
+                fitting.components[0].setCenter(5.5);
+                fitting.components[0].setAmp(0.3);
+                fitting.components[0].setFwhm(1.2);
+            });
+            await new PlaywrightDevPage(page).selectMenuItem(
+                'View',
+                'Online Data Query',
+            );
+            const dialog = page.getByRole('dialog', {
+                name: 'Online Data Query',
+            });
+            const objectName = dialog.getByTestId(
+                'catalog-query-object-name-input',
+            );
+            const centerX = dialog.getByTestId('catalog-query-center-x-input');
+            // Freezing the cursor put the center of the dialog at the cursor.
+            const cursorCenter = await centerX.inputValue();
+            await save(page, database);
+            // Save the dialog with a center away from the cursor and with an object name.
+            const edited = database.copy('roundtrip', 'query');
+            edited.onlineCatalogQuery = {
+                ...edited.onlineCatalogQuery,
+                center: { x: '20', y: '30' },
+                objectName: 'M17',
+            };
+
+            // Follow the mouse again, so that the restore freezes the cursor again.
+            await page.evaluate(() =>
+                (window as any).app.setCursorFrozen(false),
+            );
+            await openWorkspace(page, 'query');
+
+            expect(await workspaceWarnings(page)).toEqual([]);
+            const fitting = await widget(
+                page,
+                'spectralProfileWidgets',
+                'spectral-profiler-0',
+                (w) => ({
+                    function: w.fittingStore.function,
+                    yIntercept: w.fittingStore.yIntercept,
+                    component: [
+                        w.fittingStore.components[0].center,
+                        w.fittingStore.components[0].amp,
+                        w.fittingStore.components[0].fwhm,
+                    ],
+                }),
+            );
+            expect(fitting).toEqual({
+                function: 1,
+                yIntercept: 0.01,
+                component: [5.5, 0.3, 1.2],
+            });
+            expect(
+                await page.evaluate(() => {
+                    const app = (window as any).app;
+                    const position = app.activeFrame.cursorInfo.posImageSpace;
+                    return [
+                        app.isCursorFrozen,
+                        Math.round(position.x),
+                        Math.round(position.y),
+                    ];
+                }),
+            ).toEqual([true, ...frozenAt]);
+            await expect(objectName).toHaveValue('M17');
+            await expect(centerX).not.toHaveValue(cursorCenter);
+            await evidence(page, info, 'frozen-cursor-fitting-and-query');
+        });
 
         test('Restores the spectral profiler fitting guesses, fit result and moment settings through a renumbered region', async ({
             page,
@@ -5071,6 +5244,31 @@ blend.addSelectedFrame(app.frames[1]);
 
     // Layer 15: each image's rest frequency, rest frame, beam overlay and offset coordinates, and region visibility.
     test.describe('Image settings', () => {
+        test('Keeps the channel of a cube that is not shown when the opened workspace is saved again', async ({
+            page,
+        }) => {
+            await load(page, 'HD163296_13CO_2-1_subimage.fits', false);
+            await page.evaluate(() =>
+                (window as any).app.activeFrame.setChannels(20, 0, true),
+            );
+            await expect
+                .poll(() =>
+                    page.evaluate(
+                        () => (window as any).app.activeFrame.channel,
+                    ),
+                )
+                .toBe(20);
+            // Open another image in front, so that the cube is not shown.
+            await load(page, 'catalog-image.fits', true, catalogFolder);
+            const workspace = await save(page, database);
+            expect(workspace.files[0].channel).toBe(20);
+
+            await openWorkspace(page);
+            // The cube is not shown, so it has not got the tiles of channel 20 yet.
+            const resaved = await save(page, database, 'resaved');
+            expect(resaved.files[0].channel).toBe(20);
+        });
+
         const imageSettings = (page: Page) =>
             page.evaluate(() =>
                 (window as any).app.frames.map((frame: any) => {
@@ -6823,6 +7021,8 @@ blend.addSelectedFrame(app.frames[1]);
             // the widgets of the layout `openMoments` arranges, which follow the image in front.
             expect(await workspaceWarnings(page)).toEqual([
                 'Skipped making the moment images of cube.fits',
+                // The cursor was on the moment image, which was in front.
+                'The cursor was not put back where it was, because the image that it was on is not in front',
                 'Could not fully restore the widget spatial-profiler-0: the image it showed was not restored, so it shows the active image',
                 'Could not fully restore the widget spatial-profiler-1: the image it showed was not restored, so it shows the active image',
                 'Could not fully restore the widget render-config-0: the image it showed was not restored, so it shows the active image',
@@ -7089,7 +7289,9 @@ blend.addSelectedFrame(app.frames[1]);
                 warnings
                     .filter(
                         (warning: string) =>
-                            !warning.startsWith('Could not make'),
+                            !warning.startsWith('Could not make') &&
+                            // The cursor was on the PV image, which was in front.
+                            !warning.startsWith('The cursor was not put back'),
                     )
                     .every((warning: string) =>
                         warning.endsWith('so it shows the active image'),
