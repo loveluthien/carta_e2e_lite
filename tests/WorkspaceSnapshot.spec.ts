@@ -629,6 +629,29 @@ test.describe('Workspace snapshot of dialogs', () => {
         });
     });
 
+    test('Lists the code in the Snippet dialog that is not saved as a snippet before a workspace save', async ({
+        page,
+    }) => {
+        await onApp(page, (app) =>
+            app.preferenceStore.preferences.set('codeSnippetsEnabled', true),
+        );
+        const carta = new PlaywrightDevPage(page);
+        await carta.selectMenuItem('Snippets', 'Create New Snippet');
+        await page
+            .getByRole('textbox', { name: 'Enter execution string' })
+            .fill('console.log("not saved");');
+        await carta.selectMenuItem('File', 'Save Workspace');
+        const dialog = workspaceDialog(page);
+        const issue = dialog.getByTestId('workspace-save-issue');
+        await expect(issue).toHaveText(
+            'Could not save the code in the Snippet dialog: it is not saved as a snippetSave the snippet first, then save the workspace',
+        );
+        await dialog.getByPlaceholder('Enter workspace name').fill('snippet');
+        await expect(dialog.getByTestId('workspace-save-button')).toHaveText(
+            'Save without 1 item',
+        );
+    });
+
     test('Restores the text of the header search of the File Info dialog', async ({
         page,
     }) => {
