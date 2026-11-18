@@ -7286,7 +7286,11 @@ blend.addSelectedFrame(app.frames[1]);
             const after = await fitted();
             expect(after).toEqual({ ...before, residual: undefined });
             expect(await workspaceWarnings(page)).toEqual([]);
-            await expectSameScreen(page, info, screen);
+            // The X and Y profilers can show every top axis label after the open, and every other label before
+            // the save. Which labels they show depends on the size that the plot had before, not on the workspace.
+            await expectSameScreen(page, info, screen, {
+                maxDiffRatio: 0.0015,
+            });
             await new PlaywrightDevPage(page).selectMenuItem(
                 'View',
                 'Image Fitting',
