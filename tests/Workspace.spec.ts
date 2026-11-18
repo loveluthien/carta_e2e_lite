@@ -1151,6 +1151,8 @@ test.describe('Workspace', () => {
         workspace.files[0].source.filename = 'workspace-missing.fits';
         const stored = structuredClone(workspace);
         const writes = database.writes;
+        const preferences = new PreferenceLog();
+        await preferences.install(page);
         await startRestore(page);
 
         const dialog = page.locator('.workspace-restore-dialog');
@@ -1174,6 +1176,8 @@ test.describe('Workspace', () => {
         });
         await page.getByTestId('workspace-recovery-continue-button').click();
         expect(await finishRestore(page)).toBe(0);
+        // Choosing the file does not change the last used folder of the user's preferences.
+        expect(preferences.writes).toEqual([]);
 
         // The image and its catalog are back, with the overlay drawn.
         expect((await getFrames(page)).map((frame) => frame.filename)).toEqual([

@@ -893,6 +893,129 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
                     ?.previewFrame?.renderConfig.colorMap ?? null,
         );
 
+    test('Restores the layout when the PV Preview Viewer is docked, and shows the viewer floating again', async ({
+        page,
+    }) => {
+        test.setTimeout(120_000);
+        await startPvPreview(page);
+        // Dock the viewer as dropping its pin on the image view does.
+        await onApp(page, (app) => {
+            const config = app.widgetsStore.floatingWidgets.find(
+                (widget: any) => widget.type === 'pv-preview',
+            );
+            const model = app.layoutStore.layoutModel;
+            let tabsetId = '';
+            model.visitNodes((node: any) => {
+                if (
+                    node.getType() === 'tab' &&
+                    node.getComponent() === 'image-view'
+                ) {
+                    tabsetId = node.getParent().getId();
+                }
+            });
+            model.doAction({
+                type: 'FlexLayout_AddTab',
+                data: {
+                    json: {
+                        type: 'tab',
+                        component: config.type,
+                        name: config.title,
+                        id: config.id,
+                        config: { id: config.parentId },
+                    },
+                    toNode: tabsetId,
+                    location: 'center',
+                    index: -1,
+                    select: true,
+                },
+            });
+            app.widgetsStore.removeFloatingWidget(config.id, true);
+            // Starting the preview put it in front. Put the cube back in front.
+            app.updateActiveImageByFrame(app.frames[0]);
+        });
+        const componentIds = (layout: any) => {
+            const ids: string[] = [];
+            const visit = (node: any) => {
+                if (!node || typeof node !== 'object') return;
+                if (node.type === 'component') ids.push(node.id);
+                (Array.isArray(node.content) ? node.content : []).forEach(
+                    visit,
+                );
+            };
+            visit(layout?.docked);
+            return ids;
+        };
+        const workspace = await save(page, database);
+        expect(componentIds(workspace.layout)).not.toContainEqual(
+            expect.stringMatching(/pv-preview/),
+        );
+        expect(componentIds(workspace.layout)).toContain('render-config');
+
+        // Change the layout, so that a layout that is not restored would show.
+        await onApp(page, (app) => app.layoutStore.applyLayout('Cube View'));
+        await openWorkspace(page);
+
+        expect(await workspaceWarnings(page)).toEqual([]);
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        expect(
+            await onApp(page, (app) =>
+                app.widgetsStore.floatingWidgets.some(
+                    (widget: any) => widget.type === 'pv-preview',
+                ),
+            ),
+        ).toBe(true);
+        // The docked widgets are the ones that the workspace saved.
+        const restored = await onApp(page, (app) =>
+            app.layoutStore.currentLayoutConfig('workspace'),
+        );
+        expect(componentIds(restored)).toEqual(componentIds(workspace.layout));
+    });
+
+    test('Keeps the restored WCS overlay when the PV preview is made again', async ({
+        page,
+    }) => {
+        test.setTimeout(120_000);
+        await startPvPreview(page);
+        const overlay = () =>
+            onApp(page, (app) => {
+                const settings = app.overlaySettings;
+                return {
+                    grid: settings.grid.isVisible,
+                    colorbar: settings.colorbar.isVisible,
+                    color: settings.global.color,
+                };
+            });
+        const preferred = await onApp(page, (app) => ({
+            grid: app.preferenceStore.isAstGridVisible,
+            colorbar: app.preferenceStore.isColorbarVisible,
+            color: app.preferenceStore.astColor,
+        }));
+        // Show the overlay unlike the preferences.
+        const shown = {
+            grid: !preferred.grid,
+            colorbar: !preferred.colorbar,
+            color: preferred.color === 'auto-red' ? 'auto-green' : 'auto-red',
+        };
+        await onApp(
+            page,
+            (app, shown) => {
+                app.overlaySettings.grid.setVisible(shown.grid);
+                app.overlaySettings.colorbar.setVisible(shown.colorbar);
+                app.overlaySettings.global.setColor(shown.color);
+                // Starting the preview put it in front. Put the cube back in front.
+                app.updateActiveImageByFrame(app.frames[0]);
+            },
+            shown,
+        );
+        expect(await overlay()).toEqual(shown);
+        await save(page, database);
+        await openWorkspace(page);
+
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        expect(await overlay()).toEqual(shown);
+        expect(await workspaceWarnings(page)).toEqual([]);
+    });
+
     test('Makes the PV preview again with its render settings and the place of its viewer, and keeps the image in front', async ({
         page,
     }) => {
