@@ -533,6 +533,45 @@ test.describe('Workspace snapshot of dialogs', () => {
         );
     });
 
+    test('Opens the Snippet dialog with the example that it showed, also for a shared workspace', async ({
+        page,
+    }) => {
+        // Open an example as the Snippets menu does. The store keeps no name for an example.
+        const code = await onApp(page, (app) => {
+            const snippet = app.snippetStore.snippets.get('02. Basics');
+            app.dialogStore.showDialog('snippet-dialog', {
+                snippet,
+                name: '02. Basics',
+                newSnippet: false,
+            });
+            return snippet.code;
+        });
+        const shown = () =>
+            onApp(page, (app) => [
+                app.dialogStore.dialogVisible.get('snippet-dialog'),
+                app.snippetStore.activeSnippet?.code,
+            ]);
+        expect(await shown()).toEqual([true, code]);
+        const workspace = await save(page, database);
+        expect(workspace.dialogSettings.snippet).toEqual({
+            name: '02. Basics',
+        });
+
+        await onApp(page, (app) => {
+            app.snippetStore.clearActiveSnippet();
+            app.dialogStore.hideDialog('snippet-dialog');
+        });
+        await openWorkspace(page);
+        expect(await shown()).toEqual([true, code]);
+        expect(await workspaceWarnings(page)).toEqual([]);
+
+        // An example is the same for every user.
+        database.copy('roundtrip', 'shared').editable = false;
+        await onApp(page, (app) => app.snippetStore.clearActiveSnippet());
+        await openWorkspace(page, 'shared');
+        expect(await shown()).toEqual([true, code]);
+    });
+
     test('Restores the text of the header search of the File Info dialog', async ({
         page,
     }) => {
