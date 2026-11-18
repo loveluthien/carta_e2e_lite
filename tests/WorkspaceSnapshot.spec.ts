@@ -492,15 +492,16 @@ test.describe('Workspace snapshot of dialogs', () => {
         await onApp(
             page,
             (app, code) => {
-                const snippet = { code, categories: [] };
-                app.snippetStore.snippets.set('kept', snippet);
-                app.dialogStore.showDialog('snippet-dialog', {
-                    snippet,
-                    name: 'kept',
-                });
+                app.preferenceStore.preferences.set(
+                    'codeSnippetsEnabled',
+                    true,
+                );
+                app.snippetStore.snippets.set('kept', { code, categories: [] });
             },
             code,
         );
+        // Open the snippet from the Snippets menu, as the user does.
+        await new PlaywrightDevPage(page).selectMenuItem('Snippets', 'kept');
         const shown = () =>
             onApp(page, (app) => [
                 app.dialogStore.dialogVisible.get('snippet-dialog'),
@@ -536,16 +537,16 @@ test.describe('Workspace snapshot of dialogs', () => {
     test('Opens the Snippet dialog with the example that it showed, also for a shared workspace', async ({
         page,
     }) => {
-        // Open an example as the Snippets menu does. The store keeps no name for an example.
         const code = await onApp(page, (app) => {
-            const snippet = app.snippetStore.snippets.get('02. Basics');
-            app.dialogStore.showDialog('snippet-dialog', {
-                snippet,
-                name: '02. Basics',
-                newSnippet: false,
-            });
-            return snippet.code;
+            app.preferenceStore.preferences.set('codeSnippetsEnabled', true);
+            return app.snippetStore.snippets.get('02. Basics').code;
         });
+        // Open the example from the Snippets menu. The store keeps no name for an example.
+        await new PlaywrightDevPage(page).selectMenuItem('Snippets', [
+            'Examples',
+            'Tutorial',
+            '02. Basics',
+        ]);
         const shown = () =>
             onApp(page, (app) => [
                 app.dialogStore.dialogVisible.get('snippet-dialog'),
@@ -954,17 +955,20 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
                         app.zIndexManager.findIndex(idOf('pv-generator')),
                 };
             });
-        // Make the preview active, and bring the PV Generator in front of its viewer.
-        await onApp(page, (app) => {
-            const generator = [
-                ...app.widgetsStore.pvGeneratorWidgets.values(),
-            ][0];
-            app.updateActiveImageByFrame(generator.previewFrame);
-            const id = app.widgetsStore.floatingWidgets.find(
-                (widget: any) => widget.type === 'pv-generator',
-            ).id;
-            app.zIndexManager.updateIndexOnSelect(id);
-        });
+        // Click the preview to make it active, and click the title of the PV Generator to bring it
+        // in front of the viewer, as the user does.
+        await onApp(page, (app) => app.updateActiveImageByFrame(app.frames[0]));
+        await previewWidget(page).click();
+        const generatorId = await onApp(
+            page,
+            (app) =>
+                app.widgetsStore.floatingWidgets.find(
+                    (widget: any) => widget.type === 'pv-generator',
+                ).id,
+        );
+        await page
+            .getByTestId(`${generatorId}-header-title`)
+            .click({ position: { x: 10, y: 5 } });
         expect(await state()).toEqual({
             isPreviewActive: true,
             isViewerBelowGenerator: true,

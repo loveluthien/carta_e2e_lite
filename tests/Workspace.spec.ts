@@ -1539,6 +1539,54 @@ test.describe('Workspace', () => {
         await evidence(page, info, 'catalog-close');
     });
 
+    test('Deletes the workspaces selected with Shift and Cmd or Ctrl after one confirmation, which lists at most 10 names', async ({
+        page,
+    }) => {
+        const carta = new PlaywrightDevPage(page);
+        await save(page, database, 'w00');
+        const names = Array.from(
+            { length: 12 },
+            (_, index) => `w${String(index).padStart(2, '0')}`,
+        );
+        names.slice(1).forEach((name) => database.copy('w00', name));
+        await carta.selectMenuItem('File', 'Open Workspace');
+        const dialog = workspaceDialog(page);
+        const row = (name: string) =>
+            dialog.locator('.filename-cell').getByText(name, { exact: true });
+        // Sort by name, from A, so that the rows have a known order.
+        await dialog.getByTestId('workspace-sort-name').click();
+        await row('w00').click();
+        await row('w11').click({ modifiers: ['Shift'] });
+        await row('w05').click({ modifiers: ['ControlOrMeta'] });
+
+        await expect(dialog.getByTestId('workspace-multi-selected')).toHaveText(
+            '11 workspaces selected',
+        );
+        await expect(
+            dialog.getByPlaceholder('Enter workspace name'),
+        ).toHaveValue('');
+        await expect(
+            dialog.getByRole('button', { name: 'Open', exact: true }),
+        ).toHaveAttribute('aria-disabled', 'true');
+
+        await dialog
+            .getByRole('button', { name: 'Delete', exact: true })
+            .click();
+        const confirmation = page.getByRole('alertdialog');
+        await expect(confirmation).toContainText(
+            'Delete these 11 workspaces? This cannot be undone.',
+        );
+        await expect(confirmation.getByRole('listitem')).toHaveText([
+            ...names.filter((name) => name !== 'w05').slice(0, 10),
+            'and 1 more',
+        ]);
+        await confirmation
+            .getByRole('button', { name: 'OK', exact: true })
+            .click();
+        await expect.poll(() => [...database.entries.keys()]).toEqual(['w05']);
+        await expect(row('w05')).toBeVisible();
+    });
+
     test('Handles dialog validation, cancel, deletion and failed-save retry', async ({
         page,
     }, info) => {
@@ -2472,6 +2520,39 @@ app.updateActiveImageByFrame(first);
         expect(
             await changedShare(plain, withPreferences, preferencesBox),
         ).toBeGreaterThan(0.5);
+        await page
+            .locator('[data-dialog-id="preference-dialog"]')
+            .getByRole('button', { name: 'Close' })
+            .first()
+            .click();
+        await expect(preferences).toBeHidden();
+
+        // So do the Layout and Snippet dialogs. They are mostly as light as the plots behind them,
+        // so fewer of their pixels change.
+        for (const id of ['layout-dialog', 'snippet-dialog']) {
+            await page.evaluate(
+                (id) => (window as any).app.dialogStore.showDialog(id),
+                id,
+            );
+            const shownDialog = page.locator(
+                `[data-dialog-id="${id}"] .bp6-dialog`,
+            );
+            await expect(shownDialog).toBeVisible();
+            await expect(
+                page.locator(`[data-dialog-id="${id}"] .bp6-overlay-content`),
+            ).toHaveClass(/(appear|enter)-done/);
+            const dialogBox = (await shownDialog.boundingBox())!;
+            const withDialog = (await save(page, database, id)).thumbnail;
+            expect(
+                await changedShare(plain, withDialog, dialogBox),
+                id,
+            ).toBeGreaterThan(0.2);
+            await page.evaluate(
+                (id) => (window as any).app.dialogStore.hideDialog(id),
+                id,
+            );
+            await expect(shownDialog).toBeHidden();
+        }
         await evidence(page, info, 'thumbnail-dialogs');
     });
 
@@ -7201,6 +7282,36 @@ blend.addSelectedFrame(app.frames[1]);
                 page.getByTestId('image-fitting-result-tab'),
             ).toContainText('Component #3:');
             await evidence(page, info, 'image-fitting');
+        });
+
+        test('Puts a moment image in front again when later requests made other images', async ({
+            page,
+        }) => {
+            await openMoments(page);
+            const maps = await generate(page, ['-1', '0']);
+            const mean = maps.find((map) =>
+                map.filename.endsWith('.moment.average'),
+            )!.filename;
+            await snippet(
+                page,
+                `const frame=app.frames[0]; const cut=await frame.regionSet.addRegionAsync(1, [{x:3,y:3},{x:12,y:10}], 0, 'PV cut'); await app.requestPV({fileId: frame.frameInfo.fileId, regionId: cut.regionId, width: 3, reverse: false, keep: false}, frame, false);`,
+            );
+            await expect
+                .poll(async () => (await getFrames(page)).length)
+                .toBe(4);
+            // The PV image came last. Click the first moment image in the Image List.
+            await activate(page, mean);
+
+            await save(page, database);
+            await clearSession(page);
+            await openWorkspace(page);
+            await expect
+                .poll(async () => (await getFrames(page)).length, {
+                    timeout: 30_000,
+                })
+                .toBe(4);
+            expect(await activeImage(page)).toBe(mean);
+            expect(await workspaceWarnings(page)).toEqual([]);
         });
 
         test('Makes a PV image again along the restored cut, and reports what it cannot make', async ({
