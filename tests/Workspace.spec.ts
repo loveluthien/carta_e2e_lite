@@ -1311,7 +1311,8 @@ test.describe('Workspace', () => {
         await expect(mirrorButton).not.toContainText(hosts[0]);
         await mirrorButton.click();
         const options = page.locator('.bp6-select-popover').getByRole('option');
-        await expect(options).toHaveCount(2);
+        // SIMBAD has three mirrors.
+        await expect(options).toHaveCount(3);
         // Wait until the menu has faded in.
         await expect(
             page.locator(
@@ -1375,7 +1376,8 @@ test.describe('Workspace', () => {
         await expect(mirrorButton).not.toContainText(hosts[0]);
         await page.getByTestId('workspace-recovery-continue-button').click();
 
-        // The retry fails on the other mirror. Recovery asks again, with no choice made, and offers the first mirror.
+        // The retry fails on the second mirror. Recovery asks again, with no choice made, and offers the third
+        // mirror, which has not failed yet.
         await expect.poll(() => hosts.length).toBe(2);
         expect(hosts[1]).not.toBe(hosts[0]);
         await expect(item).toContainText(
@@ -1384,6 +1386,17 @@ test.describe('Workspace', () => {
         await expect(
             page.getByTestId('workspace-recovery-continue-button'),
         ).toHaveClass(/bp6-disabled/);
+        await item.getByTestId('workspace-recovery-retry-button').click();
+        await expect(mirrorButton).not.toContainText(hosts[0]);
+        await expect(mirrorButton).not.toContainText(hosts[1]);
+        await page.getByTestId('workspace-recovery-continue-button').click();
+
+        // The third mirror fails too. Every mirror has failed, so Recovery offers the one that failed longest ago.
+        await expect.poll(() => hosts.length).toBe(3);
+        expect(new Set(hosts).size).toBe(3);
+        await expect(item).toContainText(
+            `Request to mirror ${hosts[2]} failed`,
+        );
         await item.getByTestId('workspace-recovery-retry-button').click();
         await expect(mirrorButton).toContainText(hosts[0]);
         await info.attach('recovery-retry-again', {
@@ -1394,13 +1407,13 @@ test.describe('Workspace', () => {
         expect(await finishRestore(page)).toBe(0);
 
         // The report gives the reason of the last attempt.
-        expect(hosts).toHaveLength(2);
+        expect(hosts).toHaveLength(3);
         const leftOut = page.getByTestId('workspace-restore-report-left-out');
         await expect(leftOut.locator('li .issue')).toHaveText([
             /^The SIMBAD catalog on \S+Skipped$/,
         ]);
         await expect(leftOut.locator('li .item-reason')).toContainText(
-            `Request to mirror ${hosts[1]} failed`,
+            `Request to mirror ${hosts[2]} failed`,
         );
     });
 
