@@ -6,8 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-    backendArguments,
-    backendExecutable,
+    backendCommand,
+    backendCommandArguments,
     cartaUrl,
 } from './carta-backend.mjs';
 import { defaultWorkers, projectNames } from './test-projects.mjs';
@@ -155,7 +155,7 @@ async function startBackendIfNeeded() {
         return;
     }
 
-    backendProcess = spawn(backendExecutable, backendArguments, {
+    backendProcess = spawn(backendCommand, backendCommandArguments, {
         cwd: projectRoot,
         env: process.env,
         stdio: 'inherit',

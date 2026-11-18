@@ -36,10 +36,26 @@ const backendArguments = [
     '--debug_no_auth',
     '--omp_threads',
     '8',
+    // For example CARTA_BACKEND_EXTRA_ARGS="--verbosity 5 --log_protocol_messages".
+    ...(process.env.CARTA_BACKEND_EXTRA_ARGS ?? '')
+        .split(/\s+/)
+        .filter(Boolean),
 ];
+// The backend runs under a supervisor that starts it again when it crashes. Set
+// CARTA_BACKEND_SUPERVISE=0 to run the backend directly.
+const supervise = process.env.CARTA_BACKEND_SUPERVISE !== '0';
+const supervisorScript = path.join(
+    projectRoot,
+    'scripts',
+    'supervise-backend.mjs',
+);
+const backendCommand = supervise ? process.execPath : backendExecutable;
+const backendCommandArguments = supervise
+    ? [supervisorScript, backendExecutable, ...backendArguments]
+    : backendArguments;
 const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 const cartaBackendServer = {
-    command: [backendExecutable, ...backendArguments].map(quote).join(' '),
+    command: [backendCommand, ...backendCommandArguments].map(quote).join(' '),
     url: `${cartaUrl}/`,
     reuseExistingServer: true,
     stdout: 'pipe',
@@ -48,6 +64,8 @@ const cartaBackendServer = {
 
 export {
     backendArguments,
+    backendCommand,
+    backendCommandArguments,
     backendExecutable,
     cartaBackendServer,
     cartaPort,
