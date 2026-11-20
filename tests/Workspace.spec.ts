@@ -3694,8 +3694,8 @@ blend.addSelectedFrame(app.frames[1]);
                 },
                 { map, widgetId, read: read.toString() },
             ) as Promise<T>;
-        // Add named regions to an image, delete the first so the rest are renumbered on restore, and
-        // wait for the backend to give every region an ID.
+        // Add named regions to an image, delete the first so that the IDs have a gap, and wait for the
+        // backend to give every region an ID.
         async function addRegions(
             page: Page,
             frameIndex: number,
@@ -3745,7 +3745,7 @@ blend.addSelectedFrame(app.frames[1]);
             name,
         });
 
-        test('Keeps stats, histogram and spatial profiler on a background image, renumbered regions and their own Stokes', async ({
+        test('Keeps stats, histogram and spatial profiler on a background image, regions after a deleted one and their own Stokes', async ({
             page,
         }, info) => {
             await load(page, 'stokes-varying.fits', true);
@@ -4053,7 +4053,7 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'plot-widget-bindings');
         });
 
-        test('Restores spectral profiler profiles, colours, rest frame, settings and zoom through renumbered regions', async ({
+        test('Restores spectral profiler profiles, colours, rest frame, settings and zoom through regions after a deleted one', async ({
             page,
         }, info) => {
             await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
@@ -4207,8 +4207,8 @@ blend.addSelectedFrame(app.frames[1]);
                 settingsTabId: 2,
                 cId: expect.any(Number),
             });
-            // The regions were numbered again on restore, so a restore that skipped the ID map would miss C.
-            expect(restored.cId).not.toBe(saved.C);
+            // A restored region keeps its saved ID, so that its name stays the same.
+            expect(restored.cId).toBe(saved.C);
             expect(
                 await page.evaluate(() => {
                     const frame = (window as any).app.frames[1];
@@ -4247,8 +4247,8 @@ blend.addSelectedFrame(app.frames[1]);
         });
 
         // Author the fitting and moment settings of a spectral profiler on HD163296 in radio
-        // velocity, for the profile of region B, with the moments made from region B. Region A is deleted, so B is renumbered on
-        // restore. The spectral coordinate goes first, as a change of it resets the fitting. Fit the
+        // velocity, for the profile of region B, with the moments made from region B. Region A is deleted, so the IDs have a gap.
+        // The spectral coordinate goes first, as a change of it resets the fitting. Fit the
         // profile when it has arrived, so that the workspace saves a fit result.
         async function authorFittingAndMoments(page: Page) {
             await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
@@ -4486,7 +4486,7 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'frozen-cursor-fitting-and-query');
         });
 
-        test('Restores the spectral profiler fitting guesses, fit result and moment settings through a renumbered region', async ({
+        test('Restores the spectral profiler fitting guesses, fit result and moment settings through a region after a deleted one', async ({
             page,
         }, info) => {
             const saved = await authorFittingAndMoments(page);
@@ -4574,8 +4574,8 @@ blend.addSelectedFrame(app.frames[1]);
                 channelRange: [4, 8],
                 maskRange: [0.05, 0.5],
             });
-            // The regions were numbered again on restore, so a restore that skipped the ID map would miss B.
-            expect(restored.momentRegionId).not.toBe(saved.B);
+            // A restored region keeps its saved ID, so that its name stays the same.
+            expect(restored.momentRegionId).toBe(saved.B);
             expect(await workspaceWarnings(page)).toEqual([]);
 
             // The fit result is shown when the whole profile has arrived. The restore computes the
