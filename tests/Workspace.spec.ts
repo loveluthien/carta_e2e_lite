@@ -7039,6 +7039,16 @@ blend.addSelectedFrame(app.frames[1]);
                 type: 'moment',
                 sourceImageId: workspace.files[0].id,
                 regionId,
+                // The shape that the region had when the moments were made, on the image of the region.
+                regionShape: {
+                    imageId: workspace.files[0].id,
+                    regionType: 3,
+                    controlPoints: [
+                        { x: 8, y: 8 },
+                        { x: 6, y: 6 },
+                    ],
+                    rotation: 0,
+                },
                 channelRange: { min: 0, max: 4 },
                 mask: 0,
                 pixelRange: { min: 0, max: 1 },
@@ -7143,20 +7153,37 @@ blend.addSelectedFrame(app.frames[1]);
             }
 
             await expectSameScreen(page, info, screen);
-            // With the region gone, its requests are not saved, and the save says so.
+            // With the region gone, its requests are still saved with the shape that the region had.
             await snippet(
                 page,
                 `app.frames[0].regionSet.deleteRegion(app.frames[0].regionSet.regions.find(r => r.name === 'Moment ROI'));`,
             );
             const afterDelete = await save(page, database, 'after-delete');
-            expect(afterDelete.generatedImages).toBeUndefined();
+            expect(
+                afterDelete.generatedImages.map(({ request }: any) => request),
+            ).toEqual(
+                workspace.generatedImages.map(({ request }: any) => request),
+            );
             expect(
                 (await workspaceWarnings(page)).filter((warning: string) =>
                     warning.startsWith('Could not save'),
                 ),
-            ).toEqual([
-                'Could not save the moment images of cube.fits: the region it was made over has been deleted',
-                'Could not save the moment images of cube.fits: the region it was made over has been deleted',
+            ).toEqual([]);
+            // Reopened, the moments are made again over the saved shape, though no region is restored.
+            await clearSession(page);
+            await openWorkspace(page, 'after-delete');
+            await expect
+                .poll(async () =>
+                    (await shown(page)).map((frame) => frame.filename),
+                )
+                .toEqual(before.map((frame) => frame.filename));
+            expect(await referencePixel(page, maximum)).toEqual(placement);
+            await expect
+                .poll(() => centreRgb(page, maximum), { timeout: 30_000 })
+                .toEqual(value);
+            // Only the moment settings of the spectral profiler named the deleted region.
+            expect(await workspaceWarnings(page)).toEqual([
+                'Could not fully restore the widget spectral-profiler-0: the region that its moments were made from was not restored, so the moments are made from the whole image',
             ]);
         });
 
@@ -7444,6 +7471,17 @@ blend.addSelectedFrame(app.frames[1]);
                         type: 'pv',
                         sourceImageId: workspace.files[0].id,
                         regionId: cut.id,
+                        // The shape that the cut had when the PV image was made. A line is drawn
+                        // with a rotation that follows its direction.
+                        regionShape: {
+                            imageId: workspace.files[0].id,
+                            regionType: 1,
+                            controlPoints: [
+                                { x: 3, y: 3 },
+                                { x: 12, y: 10 },
+                            ],
+                            rotation: expect.any(Number),
+                        },
                         width: 3,
                         reverse: false,
                     },
@@ -7466,9 +7504,26 @@ blend.addSelectedFrame(app.frames[1]);
             expect(await workspaceWarnings(page)).toEqual([]);
             await expectSameScreen(page, info, screen);
 
+            // A cut that was not restored, with the shape that it had: the PV image is made over the shape.
+            const shapeOnly = database.copy('roundtrip', 'shape-only');
+            shapeOnly.generatedImages[0].request.regionId = 999;
+            await clearSession(page);
+            await openWorkspace(page, 'shape-only');
+            await expect
+                .poll(async () =>
+                    (await getFrames(page)).map((frame) => frame.filename),
+                )
+                .toEqual(['cube.fits', pv.filename]);
+            await expect
+                .poll(() => centreRgb(page, pv.filename), { timeout: 30_000 })
+                .toEqual(value);
+            expect(await workspaceWarnings(page)).toEqual([]);
+
             // A cut that was not restored, and a query this version cannot read.
             const broken = database.copy('roundtrip', 'broken');
             broken.generatedImages[0].request.regionId = 999;
+            // Without a saved shape, as in a workspace saved before shapes were saved.
+            delete broken.generatedImages[0].request.regionShape;
             broken.generatedImages.push({
                 request: {
                     type: 'hips',
