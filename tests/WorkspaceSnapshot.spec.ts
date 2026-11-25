@@ -1318,6 +1318,89 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
         expect(await workspaceWarnings(page)).toEqual([]);
     });
 
+    test('Puts back the zoom and the center of the PV preview, scaled by the size of its viewer', async ({
+        page,
+    }) => {
+        test.setTimeout(120_000);
+        await startPvPreview(page);
+        const view = () =>
+            onApp(page, (app) => {
+                const frame = [
+                    ...app.widgetsStore.pvGeneratorWidgets.values(),
+                ][0]?.previewFrame;
+                const round = (value: number) => Number(value.toFixed(3));
+                return frame
+                    ? {
+                          zoom: [
+                              round(frame.effectiveZoomLevel.x),
+                              round(frame.effectiveZoomLevel.y),
+                          ],
+                          center: [
+                              round(frame.center.x),
+                              round(frame.center.y),
+                          ],
+                      }
+                    : null;
+            });
+        // The viewer fits the zoom to its size. Zoom in from there and move the center.
+        await expect.poll(view).not.toBeNull();
+        const fitted = await view();
+        await onApp(page, (app) => {
+            const frame = [...app.widgetsStore.pvGeneratorWidgets.values()][0]
+                .previewFrame;
+            frame.setAxisZoom(
+                frame.effectiveZoomLevel.x * 2,
+                frame.effectiveZoomLevel.y * 2,
+            );
+            frame.setCenter(frame.center.x + 5, frame.center.y + 3);
+            // Starting the preview put it in front. Put the cube back in front.
+            app.updateActiveImageByFrame(app.frames[0]);
+        });
+        const zoomed = await view();
+        expect(zoomed).not.toEqual(fitted);
+        const workspace = await save(page, database);
+        const saved: any = Object.values(workspace.plotWidgets).find(
+            (config: any) => config.type === 'pv-generator',
+        );
+        expect(saved.preview.view).toEqual({
+            center: expect.any(Object),
+            zoomLevel: expect.any(Number),
+            axisZoomLevel: expect.any(Object),
+            zoomAxis: expect.any(String),
+            viewSize: {
+                width: expect.any(Number),
+                height: expect.any(Number),
+                devicePixelRatio: expect.any(Number),
+            },
+        });
+
+        await previewCloseBtn(page).click();
+        await expect(previewWidget(page)).toBeHidden();
+        await openWorkspace(page);
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        await expect.poll(view).toEqual(zoomed);
+        // The viewer fits the zoom again on a later resize. Check that no resize after the restore did.
+        await page.waitForTimeout(1500);
+        expect(await view()).toEqual(zoomed);
+        expect(await workspaceWarnings(page)).toEqual([]);
+
+        // A viewer twice as tall as the saved one shows the same part of the preview at twice the
+        // zoom. A preview is stretched to its viewer, so only the heights count.
+        saved.preview.view.viewSize.height /= 2;
+        database.entries.set('roundtrip', workspace);
+        await openWorkspace(page);
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        await expect
+            .poll(async () => (await view())?.zoom[1])
+            .toBeCloseTo(zoomed.zoom[1] * 2, 2);
+        await page.waitForTimeout(1500);
+        const scaled = await view();
+        expect(scaled.zoom[1]).toBeCloseTo(zoomed.zoom[1] * 2, 2);
+        expect(scaled.zoom[0]).toBeCloseTo(zoomed.zoom[0] * 2, 2);
+        expect(scaled.center).toEqual(zoomed.center);
+        expect(await workspaceWarnings(page)).toEqual([]);
+    });
+
     test('Makes the PV preview again as it was made, after the settings of the PV Generator changed', async ({
         page,
     }) => {

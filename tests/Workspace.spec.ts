@@ -1513,6 +1513,90 @@ test.describe('Workspace', () => {
         await evidence(page, info, 'background-catalog');
     });
 
+    test('Restores the plot that a plot tab keeps for a catalog it does not show', async ({
+        page,
+    }, info) => {
+        await importCatalog(page);
+        await importCatalog(page, 'catalog-pixel.vot');
+        // The catalog widget shows the pixel catalog, so the new plot tab draws it.
+        await plot(page, 'scatter');
+        const sky = (await catalogFileId(page, 'catalog-sky.vot'))!;
+        const pixel = (await catalogFileId(page, 'catalog-pixel.vot'))!;
+        const plotWidget = (testId: string) => page.getByTestId(testId);
+        const showOnPlot = (fileId: number, name: string) =>
+            choose(
+                page,
+                plotWidget('catalog-plot-widget-file-dropdown'),
+                `${fileId}: ${name}`,
+            );
+        // Give the tab another plot on the sky catalog: Size against Flux.
+        await showOnPlot(sky, 'catalog-sky.vot');
+        await choose(
+            page,
+            plotWidget('catalog-plot-widget-x-dropdown'),
+            'Size',
+        );
+        await choose(
+            page,
+            plotWidget('catalog-plot-widget-y-dropdown'),
+            'Flux',
+        );
+        await showOnPlot(pixel, 'catalog-pixel.vot');
+        const skyValues = await page.evaluate((fileId) => {
+            const profile = (
+                window as any
+            ).app.catalogStore.catalogProfileStores.get(fileId);
+            const coords = profile.get2DPlotData(
+                'Size',
+                'Flux',
+                profile.rows.data,
+            );
+            return { x: Array.from(coords.wcsX), y: Array.from(coords.wcsY) };
+        }, sky);
+
+        const workspace = await save(page, database);
+        const saved: any = Object.values(workspace.catalogWidgets).find(
+            (widget: any) => widget.type === 'catalog-plot',
+        );
+        const skyId = workspace.catalogs.find(
+            (entry: any) => entry.source.filename === 'catalog-sky.vot',
+        ).id;
+        expect(saved).toMatchObject({
+            xColumnName: 'Flux',
+            yColumnName: 'Size',
+        });
+        expect(saved.otherPlots).toEqual({
+            [skyId]: expect.objectContaining({
+                xColumnName: 'Size',
+                yColumnName: 'Flux',
+            }),
+        });
+
+        await openWorkspace(page);
+        expect(await workspaceWarnings(page)).toEqual([]);
+        const restoredPixel = (await catalogFileId(page, 'catalog-pixel.vot'))!;
+        const restoredSky = (await catalogFileId(page, 'catalog-sky.vot'))!;
+        expect((await widgetState(page)).plots).toEqual([
+            expect.objectContaining({
+                catalog: restoredPixel,
+                x: 'Flux',
+                y: 'Size',
+            }),
+        ]);
+        await showOnPlot(restoredSky, 'catalog-sky.vot');
+        await expect(plotWidget('catalog-plot-widget-x-dropdown')).toHaveText(
+            'Size',
+        );
+        await expect(plotWidget('catalog-plot-widget-y-dropdown')).toHaveText(
+            'Flux',
+        );
+        await expect.poll(() => plotValues(page)).toEqual(skyValues);
+        await expect(
+            graph(page, 'scatter').locator('canvas').first(),
+        ).toBeVisible();
+        await evidence(page, info, 'plot-other-catalog');
+    });
+
     test('Falls back to a remaining catalog and preserves plot type after the last close', async ({
         page,
     }, info) => {

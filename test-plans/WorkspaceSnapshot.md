@@ -1,6 +1,6 @@
 # Workspace snapshot test plan
 
-**Source:** [`tests/WorkspaceSnapshot.spec.ts`](../tests/WorkspaceSnapshot.spec.ts) · **Cases:** 24 · **Project:** `test-group2`
+**Source:** [`tests/WorkspaceSnapshot.spec.ts`](../tests/WorkspaceSnapshot.spec.ts) · **Cases:** 25 · **Project:** `test-group2`
 
 Session state that a workspace keeps besides images, regions and catalogs: widget, dialog, toolbar and panel settings, online query forms and generated previews.
 
@@ -32,6 +32,7 @@ Session state that a workspace keeps besides images, regions and catalogs: widge
 |   15 | Region the backend refused            | Give a region a temporary ID below 0, as a refused region keeps. The save succeeds without it, and the save warning names it.                                                                                                                                |
 |   16 | Last used folder                      | Open an image from another folder after the save. Reopened: the last used folder is the one before, and no preference is written.                                                                                                                            |
 |   17 | PV preview                            | Start a PV preview, change its colormap, move its viewer and put the cube back in front. Close it, then reopen: one viewer shows with the colormap at its place, the cube stays in front, and nothing is reported.                                           |
+|  17a | PV preview zoom and center            | Zoom a PV preview in twice and move its center. Close it, then reopen: both are back. With the saved viewer half as tall, the zoom is twice as large and the center is the same.                                                                             |
 |   18 | PV preview size warning               | The Workspace dialog shows no warning for the saved preview, and warns for a copy whose saved preview is 2.5 GB, above the limit.                                                                                                                            |
 |   19 | Moment auto spatial matching          | Turn the switch off. Turn it on, then reopen: it is off.                                                                                                                                                                                                     |
 |   20 | Image Fitting dialog                  | Select the second component and world coordinates. Reset, then reopened: both are back, and the dialog shows World.                                                                                                                                          |

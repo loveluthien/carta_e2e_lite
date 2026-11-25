@@ -317,6 +317,7 @@ test.describe('Workspace round trip', () => {
             const ruler = await set.addRegionAsync(14, [at(0.1, 0.8), at(0.6, 0.6)], 0, 'Ruler');
             ruler.setFontSize(18);
             ruler.setAuxiliaryLineVisible(false);
+            ruler.setDecimals(2);
             const vector = await set.addRegionAsync(13, [at(0.5, 0.5), at(0.8, 0.7)], 0, 'Vector');
             vector.setPointerWidth(9);
             vector.setPointerLength(25);
@@ -332,6 +333,8 @@ test.describe('Workspace round trip', () => {
                         name: region.name,
                         type: region.regionType,
                         locked: region.isLocked,
+                        // Read the decimal places of a ruler apart, so that a save that leaves them out of the styles fails.
+                        decimals: region.decimals,
                         // The compass annotation works out its text offsets from the size of its
                         // labels each time it is drawn, so they are left out.
                         styles: region.getAnnotationStyles?.() && {
@@ -346,6 +349,7 @@ test.describe('Workspace round trip', () => {
             15, 16, 14, 13, 3,
         ]);
         expect(before[4].locked).toBe(true);
+        expect(before[2].decimals).toBe(2);
         const screen = await settledScreen(page);
         await save(page, database);
 
