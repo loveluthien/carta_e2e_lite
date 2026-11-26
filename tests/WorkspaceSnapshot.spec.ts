@@ -1572,6 +1572,75 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
         await page.keyboard.press('Escape');
     });
 
+    test('Warns about a workspace that a newer version of CARTA saved, and says why one that is not valid cannot be read', async ({
+        page,
+    }) => {
+        const workspace = await save(page, database);
+        expect(workspace.workspaceVersion).toBe(2);
+        database.copy('roundtrip', 'newer').workspaceVersion = 3;
+        Object.assign(database.copy('roundtrip', 'newer broken'), {
+            workspaceVersion: 3,
+            files: 'not a list',
+        });
+        database.copy('roundtrip', 'broken').files = 'not a list';
+        const newer =
+            'A newer version of CARTA saved this workspace, with workspace version 3. This version of CARTA reads workspace version 2, so it may not restore every setting.';
+
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'File',
+            'Open Workspace',
+        );
+        const dialog = workspaceDialog(page);
+        const pick = (name: string) =>
+            dialog
+                .locator('.filename-cell')
+                .getByText(name, { exact: true })
+                .click();
+        const info = dialog.getByTestId('workspace-info');
+        await pick('newer broken');
+        await expect(
+            dialog.getByText(
+                'A newer version of CARTA saved this workspace, with workspace version 3. This version of CARTA cannot read it.',
+            ),
+        ).toBeVisible();
+        await expect(info).toHaveCount(0);
+        await pick('broken');
+        await expect(
+            dialog.getByText('Could not read the workspace', { exact: true }),
+        ).toBeVisible();
+        await pick('roundtrip');
+        await expect(info).toBeVisible();
+        await expect(dialog.getByTestId('workspace-info-warnings')).toHaveCount(
+            0,
+        );
+        await pick('newer');
+        await expect(dialog.getByTestId('workspace-info-warnings')).toHaveText(
+            newer,
+        );
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+
+        // The restore of the newer workspace reports the version, even when everything was restored.
+        await openWorkspace(page, 'newer');
+        const report = page.locator('.workspace-restore-report-dialog');
+        await expect(
+            report.getByTestId('workspace-restore-report-newer-version'),
+        ).toHaveText(newer);
+        await expect(
+            report.getByTestId('workspace-restore-report-left-out'),
+        ).toHaveCount(0);
+        expect(await workspaceWarnings(page)).toContain(newer);
+        await report
+            .getByTestId('workspace-restore-report-close-button')
+            .click();
+        await expect(report).toBeHidden();
+
+        // A workspace of this version that was restored in full shows no report.
+        await openWorkspace(page);
+        await page.waitForTimeout(500);
+        await expect(report).toHaveCount(0);
+    });
+
     test('Restores the auto spatial matching switch of the moment generator', async ({
         page,
     }) => {
