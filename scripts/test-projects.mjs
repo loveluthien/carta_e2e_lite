@@ -27,6 +27,7 @@ const testGroups = [
             '**/LoadingFiles.spec.ts',
             '**/OnlineDataQuery.spec.ts',
             '**/Workspace.spec.ts',
+            '**/WorkspaceBackend.spec.ts',
             '**/WorkspaceRoundTrip.spec.ts',
             '**/WorkspaceSnapshot.spec.ts',
         ],

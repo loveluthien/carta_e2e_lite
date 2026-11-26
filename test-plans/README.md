@@ -61,6 +61,7 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [Stokes](./Stokes.md)                       |    13 | Stokes cube assembly and analysis widget controls.                                                                                                                   |
 | [VectorOverlay](./VectorOverlay.md)         |     2 | Vector configuration, rendering, invalid sources and clearing.                                                                                                       |
 | [Workspace](./Workspace.md)                 |   102 | Workspace v2 image/catalog persistence, plots, selection, online queries, loading guards, concurrent restores and failures.                                          |
+| [WorkspaceBackend](./WorkspaceBackend.md)   |     4 | Workspaces saved to the backend through the UI, reopened in a new session over another image; replace and delete.                                                    |
 
 ## Coverage notes
 
