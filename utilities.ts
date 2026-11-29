@@ -616,7 +616,15 @@ export class PlaywrightDevPage {
         this.imagePath = process.env.IMAGE_PATH || fixtureFolder;
     }
 
-    async goto(layout: LayoutName = LayoutName.Default) {
+    /**
+     * Opens CARTA with the preferences of a new user, and `preferences` on top of them.
+     *
+     * @param preferences - more stored preferences, such as those of the user who opens a workspace.
+     */
+    async goto(
+        layout: LayoutName = LayoutName.Default,
+        preferences: Record<string, unknown> = {},
+    ) {
         const layoutName = [
             'Default',
             'Cube View',
@@ -659,6 +667,7 @@ export class PlaywrightDevPage {
                             telemetryMode: 'none',
                             telemetryConsentShown: true,
                             imageMultiPanelEnabled: false,
+                            ...preferences,
                         },
                     },
                 });

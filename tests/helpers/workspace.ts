@@ -14,12 +14,29 @@ import {
 } from '../../utilities';
 import path from 'node:path';
 
+/** The workspace database of each page, so that `openWorkspace` can check the save of a restored session. */
+const databases = new WeakMap<Page, WorkspaceDatabase>();
+/** The name that `expectStableSave` saves the restored session under. The database keeps it apart from the others. */
+const RECAPTURE_NAME = '__e2e_recapture__';
+
 // Keep workspace persistence inside the browser context; FITS/catalog reads still use CARTA.
 export class WorkspaceDatabase {
     readonly entries = new Map<string, any>();
+    /** Each workspace as the app wrote it, by name, so that a test that edits a workspace can be told apart. */
+    private readonly written = new Map<string, string>();
+    /** The last workspace that `expectStableSave` saved. */
+    recaptured: any;
     writes = 0;
     failWrites = false;
+    /** Whether the app saved the workspace `name`, and no test edited it since. */
+    isAsSaved(name: string) {
+        return (
+            this.entries.has(name) &&
+            this.written.get(name) === JSON.stringify(this.entries.get(name))
+        );
+    }
     async install(page: Page) {
+        databases.set(page, this);
         await page.route('**/database/list/workspaces', (route) =>
             route.fulfill({
                 json: {
@@ -47,9 +64,18 @@ export class WorkspaceDatabase {
             if (route.request().method() === 'DELETE') {
                 this.entries.delete(workspaceName);
                 await route.fulfill({ json: { success: true } });
+            } else if (workspaceName === RECAPTURE_NAME) {
+                this.recaptured = structuredClone(workspace);
+                await route.fulfill({
+                    json: {
+                        success: true,
+                        workspace: { id: workspaceName, editable: true },
+                    },
+                });
             } else if (this.failWrites) {
                 await route.fulfill({ status: 503, json: { success: false } });
             } else {
+                this.written.set(workspaceName, JSON.stringify(workspace));
                 this.writes++;
                 this.entries.set(workspaceName, structuredClone(workspace));
                 await route.fulfill({
@@ -151,7 +177,25 @@ export async function save(
  *
  * @returns how many times the restore paused for Recovery.
  */
-export async function openWorkspace(page: Page, name = 'roundtrip') {
+export async function openWorkspace(
+    page: Page,
+    name = 'roundtrip',
+    {
+        checkSave = true,
+        fresh = true,
+        preferences = {},
+    }: {
+        checkSave?: boolean;
+        /** Opens the workspace in a new session, as another user does. False opens it over the session that the test has. */
+        fresh?: boolean;
+        /** The stored preferences of the user who opens the workspace, in a new session. */
+        preferences?: Record<string, unknown>;
+    } = {},
+) {
+    if (fresh) {
+        await newSession(page, preferences);
+    }
+    const warningCount = (await workspaceWarnings(page)).length;
     await new PlaywrightDevPage(page).selectMenuItem('File', 'Open Workspace');
     const dialog = workspaceDialog(page);
     await dialog
@@ -168,7 +212,140 @@ export async function openWorkspace(page: Page, name = 'roundtrip') {
     // The dialog closes only when the restore ends, so wait for the restore first.
     const recoveries = await finishRestore(page);
     await expect(dialog).toBeHidden();
+    // A restore that skipped nothing and reported nothing must give back the session that was saved.
+    // So check that the session saves the same workspace again. A workspace that a test edited may
+    // not come back as it was.
+    const database = databases.get(page);
+    const hasNewWarnings =
+        (await workspaceWarnings(page)).length > warningCount;
+    if (
+        checkSave &&
+        !recoveries &&
+        !hasNewWarnings &&
+        database?.isAsSaved(name)
+    ) {
+        await expectStableSave(page, database, name);
+    }
     return recoveries;
+}
+
+/** The keys of a workspace that differ in each save, by design. */
+const UNSTABLE_KEYS = new Set(['date', 'thumbnail']);
+/**
+ * The paths of values that the app works out as it draws, not values that the user sets. The
+ * compass works out where its labels go from the size of their text.
+ */
+const DERIVED_PATHS = [/\.annotationStyles\.(north|east)TextOffset\./];
+
+/** Returns the paths at which two workspaces differ, with the two values, leaving out `UNSTABLE_KEYS` at the top. */
+export function workspaceDifferences(saved: any, again: any) {
+    const differences: string[] = [];
+    const visit = (a: any, b: any, path: string) => {
+        if (differences.length >= 20) {
+            return;
+        }
+        if (
+            a &&
+            b &&
+            typeof a === 'object' &&
+            typeof b === 'object' &&
+            Array.isArray(a) === Array.isArray(b)
+        ) {
+            const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+            for (const key of keys) {
+                if (!path && UNSTABLE_KEYS.has(key)) {
+                    continue;
+                }
+                visit(a[key], b[key], path ? `${path}.${key}` : key);
+            }
+        } else if (
+            JSON.stringify(a) !== JSON.stringify(b) &&
+            !DERIVED_PATHS.some((pattern) => pattern.test(path))
+        ) {
+            differences.push(
+                `${path}: ${JSON.stringify(a)?.slice(0, 200)} -> ${JSON.stringify(b)?.slice(0, 200)}`,
+            );
+        }
+    };
+    visit(saved, again, '');
+    return differences;
+}
+
+/**
+ * Saves the session again, without changing what the test sees, and checks that the workspace is
+ * the one saved as `name`. A value that the restore does not set back, or sets back otherwise,
+ * shows as a difference.
+ */
+export async function expectStableSave(
+    page: Page,
+    database: WorkspaceDatabase,
+    name: string,
+) {
+    const toasts = page.locator('.bp6-toast');
+    const differences = async () => {
+        const toastCount = await toasts.count();
+        const isSaved = await page.evaluate(async (recaptureName) => {
+            const app = (window as any).app;
+            const active = app.activeWorkspace;
+            const logCount = app.logStore.logEntries.length;
+            const isSaved = await app.saveWorkspace(recaptureName);
+            // Leave the session as it was: the workspace it shows as open, and its log.
+            app.activeWorkspace = active;
+            app.logStore.logEntries.splice(logCount);
+            return isSaved;
+        }, RECAPTURE_NAME);
+        expect(isSaved, 'the restored session saves').toBe(true);
+        // A save that leaves items out shows a toast. Close it, so that it does not cover what the test looks at.
+        if ((await toasts.count()) > toastCount) {
+            await toasts
+                .last()
+                .getByRole('button', { name: 'Close' })
+                .click({ force: true });
+            await expect
+                .poll(() => toasts.count())
+                .toBeLessThanOrEqual(toastCount);
+        }
+        return workspaceDifferences(
+            database.entries.get(name),
+            database.recaptured,
+        );
+    };
+    // Some parts come back after the restore ends, such as the result of an online query. So save
+    // again until the workspace is the same, for a while.
+    await expect
+        .poll(differences, {
+            message: `the restored session saves workspace "${name}" again as it was`,
+            timeout: 10_000,
+            intervals: [500, 1000, 2000],
+        })
+        .toEqual([]);
+}
+/** The preference log of each page, so that `newSession` can leave out what CARTA writes as it starts. */
+const preferenceLogs = new WeakMap<Page, PreferenceLog>();
+/**
+ * Starts a new session in the page, as the user does who opens CARTA again. What a restore then
+ * brings back is made by the restore, not left over from the test. The routes of the page stay, and
+ * the session starts with no image.
+ *
+ * @param preferences - stored preferences that replace those of the user, such as those of another user.
+ */
+export async function newSession(
+    page: Page,
+    preferences: Record<string, unknown> = {},
+) {
+    // Keep the stored preferences of the user. The tests set some of them only in memory, such as code snippets.
+    const stored = await page.evaluate(() =>
+        Object.fromEntries(
+            (window as any).app?.preferenceStore?.preferences ?? [],
+        ),
+    );
+    await page.mouse.move(0, 0);
+    await new PlaywrightDevPage(page).goto(undefined, {
+        ...stored,
+        ...preferences,
+    });
+    await page.getByTestId('file-browser-dialog-header-close-button').click();
+    preferenceLogs.get(page)?.clear();
 }
 /** Waits for the restore that is running to end, and clicks Skip all each time it pauses for Recovery. */
 export async function finishRestore(page: Page, timeout?: number) {
@@ -427,11 +604,12 @@ export class BackendGate {
     }
 }
 
-// Layer 09: the image view grid lives in the session; settings and toolbar edits also write the preference.
+// Layer 09: the image view grid is a preference that a workspace applies for the session; settings and toolbar edits write the preference.
 // Answer preference writes in the browser so no grid default reaches the shared backend.
 export class PreferenceLog {
     readonly writes: Record<string, unknown>[] = [];
     async install(page: Page) {
+        preferenceLogs.set(page, this);
         await page.route('**/database/preferences', async (route) => {
             const method = route.request().method();
             if (method === 'GET') return route.fallback();
@@ -471,22 +649,25 @@ export function gridState(page: Page) {
     return page.evaluate(() => {
         const app = (window as any).app;
         const config = app.imageViewConfigStore;
-        const preference = app.preferenceStore;
-        // The image view settings also keep other values, such as the tab of the settings panel.
-        const { multiPanelEnabled, panelMode, panelColumns, panelRows } =
-            config.toConfig();
+        // The stored preference, without the value that a workspace applied for the session.
+        const stored = app.preferenceStore.preferences;
         return {
-            session: { multiPanelEnabled, panelMode, panelColumns, panelRows },
+            session: {
+                multiPanelEnabled: config.isMultiPanelEnabled,
+                panelMode: config.multiPanelMode,
+                panelColumns: config.panelColumns,
+                panelRows: config.panelRows,
+            },
             shown: {
                 mode: config.imagePanelMode,
                 columns: config.numImageColumns,
                 rows: config.numImageRows,
             },
             preference: {
-                multiPanelEnabled: preference.isImageMultiPanelEnabled,
-                panelMode: preference.imagePanelMode,
-                panelColumns: preference.imagePanelColumns,
-                panelRows: preference.imagePanelRows,
+                multiPanelEnabled: stored.get('imageMultiPanelEnabled') ?? true,
+                panelMode: stored.get('imagePanelMode') ?? 'dynamic',
+                panelColumns: stored.get('imagePanelColumns') ?? 2,
+                panelRows: stored.get('imagePanelRows') ?? 2,
             },
         };
     });
@@ -776,4 +957,245 @@ async function compareScreens(
     } finally {
         await blank.close();
     }
+}
+
+/**
+ * Returns what the session shows, read from the stores of the app, for a comparison before a save
+ * and after a restore. It reads each value that the stores keep, not a list of values that the
+ * workspace saves, so that a value that the workspace forgets shows as a difference. It follows only
+ * plain objects, arrays and maps, and the stores that it names. It leaves out functions, long arrays
+ * such as histograms, and links to other stores.
+ */
+export function sessionState(page: Page) {
+    return page.evaluate(() => {
+        const app = (window as any).app;
+        // Values that the app works out or counts as it runs: handles of AST objects and timers,
+        // times, the value under the mouse, and caches.
+        const skippedKey =
+            /AST$|^wcsInfo|^cachedTransformedWcsInfo$|^spectralFrame$|Handle$|Handler$|Timestamp$|Token$|^regionApproximationMap$|^cursorValue$|^cursorInfo$|^isZooming$|^generation$|^disposers$|^framePixelRatio$|^renderKey$/;
+        const isPlain = (value: any) => {
+            const prototype = Object.getPrototypeOf(value);
+            return (
+                prototype === Object.prototype ||
+                prototype === null ||
+                Array.isArray(value) ||
+                value instanceof Map ||
+                value instanceof Set ||
+                // MobX arrays, maps and objects
+                /^Observable/.test(prototype?.constructor?.name ?? '')
+            );
+        };
+        const dump = (value: any, depth: number): any => {
+            if (typeof value === 'function') {
+                return undefined;
+            }
+            if (typeof value === 'number') {
+                return Number.isFinite(value) ? value : String(value);
+            }
+            if (value === null || typeof value !== 'object') {
+                return value;
+            }
+            if (ArrayBuffer.isView(value) || depth > 4) {
+                return undefined;
+            }
+            if (value instanceof Map) {
+                return dump(Object.fromEntries(value), depth);
+            }
+            if (value instanceof Set || Array.isArray(value)) {
+                const items = [...value];
+                // An item that is a store, such as an image, is named, not followed.
+                return items.length > 50
+                    ? `${items.length} items`
+                    : items.map((item) =>
+                          item && typeof item === 'object' && !isPlain(item)
+                              ? (item.filename ?? item.regionId ?? 'store')
+                              : dump(item, depth + 1),
+                      );
+            }
+            const result: Record<string, any> = {};
+            for (const key of Object.keys(value)) {
+                if (skippedKey.test(key)) {
+                    continue;
+                }
+                const item = value[key];
+                if (
+                    item &&
+                    typeof item === 'object' &&
+                    !ArrayBuffer.isView(item) &&
+                    !isPlain(item)
+                ) {
+                    continue;
+                }
+                const dumped = dump(item, depth + 1);
+                if (dumped !== undefined) {
+                    result[key] = dumped;
+                }
+            }
+            return result;
+        };
+        const store = (value: any) => (value ? dump(value, 0) : undefined);
+        const frames = app.frames.map((frame: any) => ({
+            name: frame.filename,
+            frame: store(frame),
+            view: {
+                center: store(frame.center),
+                zoomLevel: frame.zoomLevel,
+                channel: frame.requiredChannel,
+                stokes: frame.requiredStokes,
+            },
+            renderConfig: store(frame.renderConfig),
+            contourConfig: store(frame.contourConfig),
+            vectorOverlayConfig: store(frame.vectorOverlayConfig),
+            // Leave out the cursor, region 0, which follows the mouse.
+            regions: frame.regionSet?.regions
+                .filter((region: any) => region.regionId !== 0)
+                .map(store),
+            selectedRegion: frame.regionSet?.selectedRegion?.regionId,
+        }));
+        const widgets: Record<string, any> = {};
+        for (const [name, value] of Object.entries(app.widgetsStore)) {
+            if (value instanceof Map && /Widgets$/.test(name)) {
+                widgets[name] = [...value.values()].map(store);
+            }
+        }
+        const overlay: Record<string, any> = {};
+        for (const part of [
+            'global',
+            'title',
+            'grid',
+            'border',
+            'axes',
+            'numbers',
+            'labels',
+            'ticks',
+            'colorbar',
+            'beam',
+        ]) {
+            overlay[part] = store(app.overlaySettings[part]);
+        }
+        // The values in effect of the preferences: the getters of the preference store.
+        const preferenceStore = app.preferenceStore;
+        const preferences: Record<string, any> = {};
+        for (const key of Object.getOwnPropertyNames(
+            Object.getPrototypeOf(preferenceStore),
+        )) {
+            const descriptor = Object.getOwnPropertyDescriptor(
+                Object.getPrototypeOf(preferenceStore),
+                key,
+            );
+            if (descriptor?.get) {
+                const value = dump(preferenceStore[key], 3);
+                if (value !== undefined) {
+                    preferences[key] = value;
+                }
+            }
+        }
+        return {
+            frames,
+            activeFrame: app.activeFrame?.filename,
+            spatialReference: app.spatialReference?.filename,
+            spectralReference: app.spectralReference?.filename,
+            widgets,
+            // The list of floating widgets has no order that the user sees. Their stacking is the order.
+            floatingWidgets: Object.fromEntries(
+                app.widgetsStore.floatingWidgets.map((widget: any) => [
+                    widget.id,
+                    store(widget),
+                ]),
+            ),
+            floatingStack: app.widgetsStore.floatingWidgets
+                .map((widget: any) => widget.id)
+                .sort(
+                    (a: string, b: string) =>
+                        app.zIndexManager.findIndex(a) -
+                        app.zIndexManager.findIndex(b),
+                ),
+            colorBlends: [
+                ...app.imageViewConfigStore.colorBlendingImageMap.values(),
+            ].map(store),
+            overlay,
+            dialogs: store(app.dialogStore),
+            animator: store(app.animatorStore),
+            imageView: store(app.imageViewConfigStore),
+            catalogs: [...app.catalogStore.catalogProfileStores.entries()].map(
+                ([id, profile]: any) => ({
+                    profile: store(profile),
+                    display: store(app.catalogStore.getCatalogDisplayStore(id)),
+                }),
+            ),
+            cursorFrozen: app.isCursorFrozen,
+            preferences,
+        };
+    });
+}
+
+/**
+ * Returns the paths at which two values differ, with the two values. A path that matches one of
+ * `ignored` is left out.
+ */
+export function stateDifferences(
+    before: any,
+    after: any,
+    ignored: RegExp[] = [],
+    limit = 200,
+) {
+    const differences: string[] = [];
+    const visit = (a: any, b: any, path: string) => {
+        if (
+            differences.length >= limit ||
+            ignored.some((pattern) => pattern.test(path))
+        ) {
+            return;
+        }
+        if (
+            a &&
+            b &&
+            typeof a === 'object' &&
+            typeof b === 'object' &&
+            Array.isArray(a) === Array.isArray(b)
+        ) {
+            for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+                visit(a[key], b[key], path ? `${path}.${key}` : key);
+            }
+        } else if (JSON.stringify(a) !== JSON.stringify(b)) {
+            differences.push(
+                `${path}: ${JSON.stringify(a)?.slice(0, 160)} -> ${JSON.stringify(b)?.slice(0, 160)}`,
+            );
+        }
+    };
+    visit(before, after, '');
+    return differences;
+}
+
+/**
+ * The parts of `sessionState` that a restore does not keep, by design: values that the app works
+ * out or counts as it runs, and the preferences of the user that a workspace does not save.
+ */
+export const UNKEPT_STATE: RegExp[] = [
+    // The opener's own preferences differ, so the restore keeps the workspace values for the session.
+    /^preferences\.hasSessionPreferences$/,
+    // Each session numbers its images from 0. A workspace names them by IDs of its own.
+    /\.fileId$/,
+    /\.selectedFileId$/,
+];
+
+/**
+ * Saves the session, opens the workspace in a new session of a user with `preferences`, and returns
+ * where the session differs from the one that was saved. Only the paths in `UNKEPT_STATE` and
+ * `ignored` may differ.
+ */
+export async function roundTripAcrossSessions(
+    page: Page,
+    database: WorkspaceDatabase,
+    {
+        preferences = {},
+        ignored = [],
+    }: { preferences?: Record<string, unknown>; ignored?: RegExp[] } = {},
+) {
+    const before = await sessionState(page);
+    await save(page, database, 'full-state');
+    expect(await openWorkspace(page, 'full-state', { preferences })).toBe(0);
+    expect(await workspaceWarnings(page)).toEqual([]);
+    const after = await sessionState(page);
+    return stateDifferences(before, after, [...UNKEPT_STATE, ...ignored]);
 }

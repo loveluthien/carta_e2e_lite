@@ -5007,7 +5007,7 @@ blend.addSelectedFrame(app.frames[1]);
         });
     });
 
-    // Layer 09: the image view grid is saved in the layout and restored to the session only.
+    // Layer 09: the image view grid is saved with the preferences of the workspace and restored to the session only.
     test.describe('Image view grid', () => {
         let prefs: PreferenceLog;
         test.beforeEach(async ({ page }) => {
@@ -5031,13 +5031,18 @@ blend.addSelectedFrame(app.frames[1]);
                 rows: new Set(shown.map((panel) => panel.top)).size,
             };
         };
-        // The grid an image view saved, without the WCS overlay that it saves next to the grid.
-        const gridOf = (view: any) => {
-            // The layout copy also keeps the WCS overlay and the tab of the settings panel.
-            const { multiPanelEnabled, panelMode, panelColumns, panelRows } =
-                view.widgetSettings;
+        // The grid that a workspace saved with its preferences. The layout copy keeps only the WCS overlay and the settings tab.
+        const gridOf = (workspace: any) => {
+            const view = imageViews(workspace.layout)[0];
             expect(view.widgetSettings.wcsOverlay).toBeDefined();
-            return { multiPanelEnabled, panelMode, panelColumns, panelRows };
+            expect(view.widgetSettings).not.toHaveProperty('panelColumns');
+            const p = workspace.preferences;
+            return grid(
+                p.imageMultiPanelEnabled,
+                p.imagePanelMode,
+                p.imagePanelColumns,
+                p.imagePanelRows,
+            );
         };
         const row = (count: number, columns: number) => ({
             ids: ['0-0', '1-0', '2-0'].slice(0, count),
@@ -5080,9 +5085,8 @@ blend.addSelectedFrame(app.frames[1]);
 
             const screen = await settledScreen(page);
             const workspace = await save(page, database);
-            const views = imageViews(workspace.layout);
-            expect(views).toHaveLength(1);
-            expect(gridOf(views[0])).toEqual(fixed);
+            expect(imageViews(workspace.layout)).toHaveLength(1);
+            expect(gridOf(workspace)).toEqual(fixed);
 
             // Move the default and the session away from what the workspace saved.
             const again = await openGridSettings(page);
@@ -5144,11 +5148,7 @@ blend.addSelectedFrame(app.frames[1]);
             await page.waitForFunction(
                 () => (window as any).app?.preferenceStore?.isPreferenceReady,
             );
-            expect(
-                await page.evaluate(() =>
-                    (window as any).app.imageViewConfigStore.toConfig(),
-                ),
-            ).toEqual(expect.objectContaining(changed));
+            expect((await gridState(page)).session).toEqual(changed);
             expect(prefs.gridWrites()).toEqual([]);
         });
 
@@ -5167,20 +5167,35 @@ blend.addSelectedFrame(app.frames[1]);
             await closeGridSettings(page);
 
             await save(page, database, 'base');
-            const variant = (name: string, widgetSettings?: object) => {
-                const view = imageViews(database.copy('base', name).layout)[0];
-                if (widgetSettings) view.widgetSettings = widgetSettings;
-                else delete view.widgetSettings;
+            const variant = (name: string, gridPreferences?: object) => {
+                const copy = database.copy('base', name);
+                const others = Object.fromEntries(
+                    Object.entries(copy.preferences).filter(
+                        ([key]) =>
+                            ![
+                                'imageMultiPanelEnabled',
+                                'imagePanelMode',
+                                'imagePanelColumns',
+                                'imagePanelRows',
+                            ].includes(key),
+                    ),
+                );
+                if (gridPreferences)
+                    copy.preferences = { ...others, ...gridPreferences };
+                else delete copy.preferences;
                 // copy() returned the stored entry, so the edit above changed it.
             };
-            variant('missing', { panelMode: 'fixed' });
+            variant('missing', { imagePanelMode: 'fixed' });
             variant('invalid', {
-                multiPanelEnabled: 0,
-                panelMode: 'none',
-                panelColumns: 2,
-                panelRows: '2',
+                imageMultiPanelEnabled: 0,
+                imagePanelMode: 'none',
+                imagePanelColumns: 2,
+                imagePanelRows: '2',
             });
             variant('older');
+            // The restore reports the values that it cannot apply, and uses the user's own.
+            const rejected =
+                'Could not apply 3 preferences (imageMultiPanelEnabled, imagePanelMode, imagePanelRows) for this session: this version does not know the preference or does not accept the saved value. Your own value is used';
             await expect.poll(() => prefs.gridWrites().length).toBe(3);
             prefs.clear();
 
@@ -5208,16 +5223,20 @@ blend.addSelectedFrame(app.frames[1]);
                     .poll(() => layoutOf(page), { message: name })
                     .toEqual(shown);
                 expect(prefs.gridWrites()).toEqual([]);
-                expect(await workspaceWarnings(page)).toEqual([]);
+                // The workspace saved before version 2 has no preferences, so nothing is rejected.
+                expect(await workspaceWarnings(page)).toEqual(
+                    name === 'invalid' ? [rejected] : [],
+                );
                 await expect(page.getByRole('alertdialog')).toHaveCount(0);
                 if (name === 'invalid') {
+                    await page.evaluate(() =>
+                        (window as any).app.closeWorkspaceRestoreReport(),
+                    );
                     await expect(
                         page.getByTestId('image-view-header-next-page-button'),
                     ).toBeEnabled();
                     const resaved = await save(page, database, 'resaved');
-                    expect(gridOf(imageViews(resaved.layout)[0])).toEqual(
-                        session,
-                    );
+                    expect(gridOf(resaved)).toEqual(session);
                 }
             }
             await evidence(page, info, 'image-grid-fallback');
@@ -5258,13 +5277,18 @@ blend.addSelectedFrame(app.frames[1]);
                                 config.shouldUseSmoothedBiasContrast,
                             cursorInfoVisible: config.cursorInfoVisible,
                         },
+                        // The stored preferences, without the values that a workspace applied for the session.
                         preference: {
-                            pixelGridVisible: preference.isPixelGridVisible,
-                            pixelGridColor: preference.pixelGridColor,
-                            nanColor: preference.nanColorHex,
-                            smoothedBiasContrast:
-                                preference.shouldUseSmoothedBiasContrast,
-                            cursorInfoVisible: preference.cursorInfoVisible,
+                            pixelGridVisible:
+                                preference.preferences.get('pixelGridVisible'),
+                            pixelGridColor:
+                                preference.preferences.get('pixelGridColor'),
+                            nanColor: preference.preferences.get('nanColorHex'),
+                            smoothedBiasContrast: preference.preferences.get(
+                                'useSmoothedBiasContrast',
+                            ),
+                            cursorInfoVisible:
+                                preference.preferences.get('cursorInfoVisible'),
                         },
                     };
                 });
@@ -5293,8 +5317,15 @@ blend.addSelectedFrame(app.frames[1]);
                 .poll(state)
                 .toEqual({ session: saved, preference: saved });
             const workspace = await save(page, database);
-            expect(imageViews(workspace.layout)[0].widgetSettings).toEqual(
-                expect.objectContaining(saved),
+            expect(workspace.preferences).toEqual(
+                expect.objectContaining(
+                    Object.fromEntries(
+                        Object.entries(saved).map(([name, value]) => [
+                            keys[name as keyof typeof keys],
+                            value,
+                        ]),
+                    ),
+                ),
             );
 
             await setDefaults(later);
@@ -5330,10 +5361,14 @@ blend.addSelectedFrame(app.frames[1]);
             page,
         }, info) => {
             const workspace = await save(page, database);
-            const view = imageViews(workspace.layout)[0];
             // Saved even in single panel mode.
-            expect(gridOf(view)).toEqual(grid(false, 'dynamic', 2, 2));
-            view.widgetSettings = grid(true, 'fixed', 4, 1);
+            expect(gridOf(workspace)).toEqual(grid(false, 'dynamic', 2, 2));
+            Object.assign(workspace.preferences, {
+                imageMultiPanelEnabled: true,
+                imagePanelMode: 'fixed',
+                imagePanelColumns: 4,
+                imagePanelRows: 1,
+            });
 
             await openWorkspace(page);
             await expect
@@ -5405,7 +5440,7 @@ blend.addSelectedFrame(app.frames[1]);
                 });
             await expect.poll(() => layoutOf(page)).toEqual(row(3, 3));
 
-            // A preset layout saves no grid, so the session returns to the user default.
+            // A preset layout saves no grid, so the session keeps the values of the workspace.
             const writes = prefs.gridWrites().length;
             await new PlaywrightDevPage(page).applyLayout(LayoutName.Default);
             await expect
@@ -6167,6 +6202,7 @@ blend.addSelectedFrame(app.frames[1]);
             expect(workspace.files[0].offsetCoordinates).toEqual({
                 center: { x: 11, y: 4 },
                 skyRefIs: 1,
+                shown: true,
             });
             // A matched image takes the offset of its reference, so its own is not saved.
             expect(workspace.files[1].offsetCoordinates).toBeUndefined();
@@ -6575,7 +6611,7 @@ blend.addSelectedFrame(app.frames[1]);
             );
             await expect.poll(() => gridPixels(page)).toBeGreaterThan(0);
 
-            // Opening another image resets the settings that follow the preferences, as in CARTA 6.
+            // Opening another image resets the settings that follow the preferences.
             await load(page, 'matching-cube.fits', true);
             await activate(page, 'cube.fits');
             // Turn the grid on again, so that the workspace saves it.

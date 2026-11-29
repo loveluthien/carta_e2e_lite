@@ -516,18 +516,19 @@ test.describe('Workspace snapshot of dialogs', () => {
             app.snippetStore.clearActiveSnippet();
             app.dialogStore.hideDialog('snippet-dialog');
         });
-        await openWorkspace(page);
+        // The snippet is kept only in memory, so a new session would not have it.
+        await openWorkspace(page, 'roundtrip', { fresh: false });
         expect(await shown()).toEqual([true, 'kept', code]);
         expect(await workspaceWarnings(page)).toEqual([]);
 
         // The snippets of another user are not the ones of the opener.
         database.copy('roundtrip', 'shared').editable = false;
-        await openWorkspace(page, 'shared');
+        await openWorkspace(page, 'shared', { fresh: false });
         expect(await shown()).toEqual([true, '', '']);
 
         const missing = database.copy('roundtrip', 'missing');
         missing.dialogSettings.snippet.name = 'gone';
-        await openWorkspace(page, 'missing');
+        await openWorkspace(page, 'missing', { fresh: false });
         expect(await shown()).toEqual([true, '', '']);
         expect(await workspaceWarnings(page)).toContain(
             'The Snippet dialog is empty, because there is no saved snippet named "gone"',
@@ -616,7 +617,7 @@ test.describe('Workspace snapshot of dialogs', () => {
             .getByTestId('workspace-restore-report-close-button')
             .click();
 
-        // A workspace without the Snippet dialog leaves them on for the session.
+        // A workspace without the Snippet dialog turns them off again, as the preference says.
         await onApp(page, (app) =>
             app.dialogStore.hideDialog('snippet-dialog'),
         );
@@ -624,9 +625,12 @@ test.describe('Workspace snapshot of dialogs', () => {
         await openWorkspace(page, 'no-snippet');
         expect(await snippets()).toEqual({
             preference: false,
-            shown: true,
+            shown: false,
             dialog: false,
         });
+        await expect(
+            page.getByRole('menuitem', { name: 'Snippets' }),
+        ).toBeHidden();
     });
 
     test('Lists the code in the Snippet dialog that is not saved as a snippet before a workspace save', async ({
@@ -977,7 +981,8 @@ test.describe('Workspace snapshot of the image toolbar and online queries', () =
         expect(before).not.toContain('catalogs');
         const preferences = new PreferenceLog();
         await preferences.install(page);
-        await openWorkspace(page);
+        // Open it over this session, whose last used folder the test checks.
+        await openWorkspace(page, 'roundtrip', { fresh: false });
         expect(
             await onApp(page, (app) => app.activeFrame.frameInfo.directory),
         ).toContain('catalogs');
@@ -1309,7 +1314,9 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
 
         await previewCloseBtn(page).click();
         await expect(previewWidget(page)).toBeHidden();
-        await openWorkspace(page);
+        // The test sets the size of the viewer in the store, which does not resize the open viewer.
+        // So the saved view of the preview fits another size than the restored viewer has.
+        await openWorkspace(page, 'roundtrip', { checkSave: false });
         await expect(previewWidget(page)).toHaveCount(1, { timeout: 30_000 });
         await expect(previewWidget(page)).toBeVisible();
         await expect.poll(() => previewColormap(page)).toBe('viridis');
@@ -1820,9 +1827,217 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
         expect(opener).not.toEqual(saved);
         await openWorkspace(page);
         expect(await formats()).toEqual(saved);
-        expect(await onApp(page, (app) => app.preferenceStore.wcsType)).toBe(
-            'degrees',
+        // The saved WCS type applies for the session only. The stored preference stays.
+        expect(
+            await onApp(page, (app) => [
+                app.preferenceStore.wcsType,
+                app.preferenceStore.preferences.get('wcsType'),
+            ]),
+        ).toEqual(['automatic', 'degrees']);
+    });
+
+    test('Keeps the restored WCS overlay when an image opens, until the user changes a preference', async ({
+        page,
+    }) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+        const overlay = () =>
+            onApp(page, (app) => ({
+                grid: app.overlaySettings.grid.isVisible,
+                width: app.overlaySettings.colorbar.width,
+            }));
+        const preferred = await onApp(page, (app) => ({
+            grid: app.preferenceStore.isAstGridVisible,
+            width: app.preferenceStore.colorbarWidth,
+        }));
+        // Show the overlay unlike the preferences.
+        const shown = { grid: !preferred.grid, width: preferred.width + 10 };
+        await onApp(
+            page,
+            (app, shown) => {
+                app.overlaySettings.grid.setVisible(shown.grid);
+                app.overlaySettings.colorbar.setWidth(shown.width);
+            },
+            shown,
         );
+        await save(page, database);
+        await openWorkspace(page);
+        expect(await overlay()).toEqual(shown);
+
+        await load(page, 'HD163296_C18O_2-1_subimage.fits', true);
+        expect(await overlay()).toEqual(shown);
+
+        // A preference that the user changes reaches the next image. The other setting stays.
+        const preferences = new PreferenceLog();
+        await preferences.install(page);
+        await onApp(
+            page,
+            (app, width) =>
+                app.preferenceStore.setPreference('colorbarWidth', width),
+            preferred.width + 5,
+        );
+        await load(page, 'catalog-image.fits', true, catalogFolder);
+        expect(await overlay()).toEqual({
+            grid: shown.grid,
+            width: preferred.width + 5,
+        });
+    });
+
+    test('Opens a workspace of version 1 as CARTA starts, without what the previous session showed', async ({
+        page,
+    }) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+        const preferred = await onApp(page, (app) => ({
+            layout: app.preferenceStore.layout,
+            cursorFrozen: app.preferenceStore.isCursorFrozen,
+            spectralMatchingType: app.preferenceStore.spectralMatchingType,
+        }));
+        const images = () =>
+            onApp(page, (app) =>
+                app.frames.map((frame: any) => frame.filename),
+            );
+        const saved = await images();
+        const legacy = await save(page, database, 'legacy');
+        // Keep only what a workspace of version 1 saves.
+        const version1Fields = [
+            'colorBlendingImages',
+            'date',
+            'description',
+            'editable',
+            'files',
+            'frontendVersion',
+            'id',
+            'name',
+            'references',
+            'selectedFile',
+            'shared',
+            'thumbnail',
+            'workspaceVersion',
+        ];
+        for (const key of Object.keys(legacy)) {
+            if (!version1Fields.includes(key)) delete legacy[key];
+        }
+        legacy.workspaceVersion = 1;
+        for (const file of legacy.files) {
+            Object.assign(file, file.source);
+            delete file.source;
+            delete file.type;
+        }
+
+        // The previous session.
+        await onApp(
+            page,
+            (app, preferred) => {
+                // The title and the numbers have no preference, so opening an image does not set them back.
+                app.overlaySettings.title.setVisible(true);
+                app.overlaySettings.numbers.setVisible(false);
+                app.layoutStore.applyLayout(
+                    preferred.layout === 'Cube View' ? 'Default' : 'Cube View',
+                );
+                app.logStore.setLevel(3);
+                app.setCursorFrozen(!preferred.cursorFrozen);
+                app.setSpectralMatchingType(
+                    preferred.spectralMatchingType === 'FREQ' ? 'VRAD' : 'FREQ',
+                );
+                app.imageViewConfigStore.setSettingsTab('Beam');
+                app.widgetsStore.createFloatingWidgetOfType('log');
+                app.animatorStore.setFrameRate(9);
+                app.setToolbarExpanded(false);
+                app.dialogStore.showDialog('contour-dialog');
+            },
+            preferred,
+        );
+        const session = () =>
+            onApp(page, (app) => ({
+                title: app.overlaySettings.title.isVisible,
+                numbers: app.overlaySettings.numbers.isVisible,
+                logLevel: app.logStore.logLevel,
+                cursorFrozen: app.isCursorFrozen,
+                spectralMatchingType: app.spectralMatchingType,
+                settingsTab: app.imageViewConfigStore.settingsTab,
+                layout: app.layoutStore.currentLayoutName,
+                floatingLog: app.widgetsStore.floatingWidgets.some(
+                    (widget: any) => widget.type === 'log',
+                ),
+                frameRate: app.animatorStore.frameRate,
+                toolbar: app.isToolbarExpanded,
+                contourDialog:
+                    app.dialogStore.dialogVisible.get('contour-dialog') ===
+                    true,
+            }));
+        const before = await session();
+
+        // Open it over the session that the test set up, so that a value left over from it shows.
+        await openWorkspace(page, 'legacy', { fresh: false });
+
+        expect(before).toMatchObject({
+            title: true,
+            numbers: false,
+            logLevel: 3,
+            cursorFrozen: !preferred.cursorFrozen,
+            spectralMatchingType:
+                preferred.spectralMatchingType === 'FREQ' ? 'VRAD' : 'FREQ',
+            floatingLog: true,
+            frameRate: 9,
+            toolbar: false,
+            contourDialog: true,
+            settingsTab: 'Beam',
+        });
+        expect(before.layout).not.toBe(preferred.layout);
+        expect(await session()).toEqual({
+            title: false,
+            numbers: true,
+            logLevel: 1,
+            cursorFrozen: preferred.cursorFrozen,
+            spectralMatchingType: preferred.spectralMatchingType,
+            settingsTab: 'Pan and Zoom',
+            layout: preferred.layout,
+            floatingLog: false,
+            frameRate: 5,
+            toolbar: true,
+            contourDialog: false,
+        });
+        expect(await images()).toEqual(saved);
+    });
+
+    test('Keeps the frozen cursor and the spectral matching of a workspace given in the URL', async ({
+        page,
+    }) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits', true);
+        const preferred = await onApp(page, (app) => ({
+            cursorFrozen: app.preferenceStore.isCursorFrozen,
+            spectralMatchingType: app.preferenceStore.spectralMatchingType,
+        }));
+        const saved = {
+            cursorFrozen: !preferred.cursorFrozen,
+            spectralMatchingType:
+                preferred.spectralMatchingType === 'FREQ' ? 'VRAD' : 'FREQ',
+        };
+        await onApp(
+            page,
+            (app, saved) => {
+                app.setCursorFrozen(saved.cursorFrozen);
+                app.setSpectralMatchingType(saved.spectralMatchingType);
+            },
+            saved,
+        );
+        await save(page, database, 'url');
+
+        // CARTA starts again, with the workspace in the URL.
+        await page.goto('/?workspace=url');
+        await page.waitForFunction(
+            () =>
+                (window as any).app?.frames?.length > 0 &&
+                !(window as any).app.isLoadingWorkspace,
+            undefined,
+            { timeout: 30_000 },
+        );
+
+        expect(
+            await onApp(page, (app) => ({
+                cursorFrozen: app.isCursorFrozen,
+                spectralMatchingType: app.spectralMatchingType,
+            })),
+        ).toEqual(saved);
     });
 
     test('Updates the list of the Save Workspace dialog when the session changes', async ({
