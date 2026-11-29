@@ -1,5 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
-import { load, PlaywrightDevPage } from '../utilities';
+import {
+    control as momentControl,
+    generate,
+    load,
+    open as openMoments,
+    PlaywrightDevPage,
+    previewButton,
+    previewWidget,
+    pvCutDropdown,
+} from '../utilities';
 import {
     UNKEPT_STATE,
     WorkspaceDatabase,
@@ -151,6 +160,123 @@ test.describe('Workspace full state', () => {
         expect(
             await roundTripAcrossSessions(page, database, {
                 preferences: OPENER_PREFERENCES,
+            }),
+        ).toEqual([]);
+    });
+
+    /**
+     * The folder of a generated image or a PV preview is the folder of the file browser when the
+     * image was made. A workspace does not save it. Image 0 is the source image, and keeps its folder.
+     */
+    const GENERATED_FOLDERS =
+        /^(frames\.[1-9]\d*|previews\.\d+)\.frame\.frameInfo\.directory$/;
+
+    /** Waits until the app shows `count` images, and nothing is being made. */
+    const waitForImages = (page: Page, count: number) =>
+        expect
+            .poll(() =>
+                page.evaluate(() => {
+                    const app = (window as any).app;
+                    return app.frames.some(
+                        (frame: any) =>
+                            frame.isRequestingMoments || frame.isRequestingPV,
+                    )
+                        ? -1
+                        : app.frames.length;
+                }),
+            )
+            .toBe(count);
+
+    test('Gives back moment images made over a region, with their render settings and the moment settings', async ({
+        page,
+    }) => {
+        // Make the moment images through the moment generator, as the user does.
+        await openMoments(page);
+        await run(
+            page,
+            `const frame = app.frames[0];
+            const region = await frame.regionSet.addRegionAsync(3, [{x: 8, y: 8}, {x: 6, y: 6}], 0, 'Moment ROI');
+            frame.regionSet.setFocusedRegion(region);`,
+        );
+        await momentControl(page, 'region-dropdown').selectOption({
+            label: 'Moment ROI',
+        });
+        await generate(page, ['0', '8']);
+        await run(
+            page,
+            `const maximum = app.frames.find(frame => frame.filename.endsWith('.moment.maximum'));
+            maximum.renderConfig.setColorMap('viridis');
+            maximum.renderConfig.setCustomScale(2, 20);
+            maximum.setZoom(2, true);
+            app.updateActiveImageByFrame(maximum);`,
+        );
+        expect(
+            await roundTripAcrossSessions(page, database, {
+                preferences: OPENER_PREFERENCES,
+                ignored: [GENERATED_FOLDERS],
+            }),
+        ).toEqual([]);
+    });
+
+    test('Gives back a PV image made over a line, with its render settings and the PV generator settings', async ({
+        page,
+    }) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits');
+        await run(
+            page,
+            `const frame = app.frames[0];
+            app.widgetsStore.createFloatingWidgetOfType('pv-generator');
+            const pv = [...app.widgetsStore.pvGeneratorWidgets.values()][0];
+            const values = [...frame.channelValues].sort((a, b) => a - b);
+            pv.setSpectralRange({min: values[3], max: values[10]});
+            pv.setWidth(3);
+            const cut = await frame.regionSet.addRegionAsync(1, [{x: 5, y: 5}, {x: 30, y: 25}], 0, 'PV cut');
+            cut.setColor('#ff8800');
+            pv.setRegionId(frame.frameInfo.fileId, cut.regionId);
+            await app.requestPV({fileId: frame.frameInfo.fileId, regionId: cut.regionId, width: 3, spectralRange: {min: 3, max: 10}, reverse: false, keep: false}, frame, false);`,
+        );
+        await waitForImages(page, 2);
+        await run(
+            page,
+            `const image = app.frames.find(frame => frame.isPVImage);
+            image.renderConfig.setColorMap('magma');
+            image.renderConfig.setPercentileRank(99);
+            app.updateActiveImageByFrame(image);`,
+        );
+        expect(
+            await roundTripAcrossSessions(page, database, {
+                preferences: OPENER_PREFERENCES,
+                ignored: [GENERATED_FOLDERS],
+            }),
+        ).toEqual([]);
+    });
+
+    test('Gives back a PV preview with its render settings, and the line region it was made from', async ({
+        page,
+    }) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits');
+        await page.getByTestId('line-region-shortcut-button').click();
+        await page.locator('.region-stage > .konvajs-content > canvas').click({
+            position: { x: 359, y: 242 },
+        });
+        await new PlaywrightDevPage(page).selectMenuItem(
+            'Widgets',
+            'PV Generator',
+        );
+        await pvCutDropdown(page).selectOption({ label: 'Region 1' });
+        await previewButton(page).click();
+        await expect(previewWidget(page)).toBeVisible({ timeout: 30_000 });
+        await run(
+            page,
+            `const pv = [...app.widgetsStore.pvGeneratorWidgets.values()][0];
+            pv.previewFrame.renderConfig.setColorMap('magma');
+            pv.previewFrame.renderConfig.setPercentileRank(99);
+            app.updateActiveImageByFrame(app.frames[0]);`,
+        );
+        expect(
+            await roundTripAcrossSessions(page, database, {
+                preferences: OPENER_PREFERENCES,
+                ignored: [GENERATED_FOLDERS],
             }),
         ).toEqual([]);
     });

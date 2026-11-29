@@ -1034,7 +1034,7 @@ export function sessionState(page: Page) {
             return result;
         };
         const store = (value: any) => (value ? dump(value, 0) : undefined);
-        const frames = app.frames.map((frame: any) => ({
+        const imageOf = (frame: any) => ({
             name: frame.filename,
             frame: store(frame),
             view: {
@@ -1051,7 +1051,12 @@ export function sessionState(page: Page) {
                 .filter((region: any) => region.regionId !== 0)
                 .map(store),
             selectedRegion: frame.regionSet?.selectedRegion?.regionId,
-        }));
+        });
+        const frames = app.frames.map(imageOf);
+        // A PV preview is not in the list of images. Its PV Generator keeps it.
+        const previews = [...app.widgetsStore.pvGeneratorWidgets.values()]
+            .filter((generator: any) => generator.previewFrame)
+            .map((generator: any) => imageOf(generator.previewFrame));
         const widgets: Record<string, any> = {};
         for (const [name, value] of Object.entries(app.widgetsStore)) {
             if (value instanceof Map && /Widgets$/.test(name)) {
@@ -1092,6 +1097,7 @@ export function sessionState(page: Page) {
         }
         return {
             frames,
+            previews,
             activeFrame: app.activeFrame?.filename,
             spatialReference: app.spatialReference?.filename,
             spectralReference: app.spectralReference?.filename,
