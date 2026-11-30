@@ -164,12 +164,27 @@ test.describe('Workspace full state', () => {
         ).toEqual([]);
     });
 
-    /**
-     * The folder of a generated image or a PV preview is the folder of the file browser when the
-     * image was made. A workspace does not save it. Image 0 is the source image, and keeps its folder.
-     */
-    const GENERATED_FOLDERS =
-        /^(frames\.[1-9]\d*|previews\.\d+)\.frame\.frameInfo\.directory$/;
+    /** Returns the folders of the images and the PV previews. A generated image has no folder. */
+    const folders = (page: Page) =>
+        page.evaluate(() => {
+            const app = (window as any).app;
+            const previews = [...app.widgetsStore.pvGeneratorWidgets.values()]
+                .map((generator: any) => generator.previewFrame)
+                .filter(Boolean);
+            return [...app.frames, ...previews].map((frame: any) => [
+                frame.filename,
+                frame.frameInfo.directory,
+            ]);
+        });
+
+    /** Checks that the source image keeps its folder, and the `count` images made from it have none. */
+    const expectGeneratedFolders = async (page: Page, count: number) => {
+        const [source, ...generated] = await folders(page);
+        expect(source[1]).not.toBe('');
+        expect(generated.map(([, folder]) => folder)).toEqual(
+            Array(count).fill(''),
+        );
+    };
 
     /** Waits until the app shows `count` images, and nothing is being made. */
     const waitForImages = (page: Page, count: number) =>
@@ -213,9 +228,9 @@ test.describe('Workspace full state', () => {
         expect(
             await roundTripAcrossSessions(page, database, {
                 preferences: OPENER_PREFERENCES,
-                ignored: [GENERATED_FOLDERS],
             }),
         ).toEqual([]);
+        await expectGeneratedFolders(page, 2);
     });
 
     test('Gives back a PV image made over a line, with its render settings and the PV generator settings', async ({
@@ -246,9 +261,9 @@ test.describe('Workspace full state', () => {
         expect(
             await roundTripAcrossSessions(page, database, {
                 preferences: OPENER_PREFERENCES,
-                ignored: [GENERATED_FOLDERS],
             }),
         ).toEqual([]);
+        await expectGeneratedFolders(page, 1);
     });
 
     test('Gives back a PV preview with its render settings, and the line region it was made from', async ({
@@ -276,9 +291,9 @@ test.describe('Workspace full state', () => {
         expect(
             await roundTripAcrossSessions(page, database, {
                 preferences: OPENER_PREFERENCES,
-                ignored: [GENERATED_FOLDERS],
             }),
         ).toEqual([]);
+        await expectGeneratedFolders(page, 1);
     });
 
     test('Gives back the same session over a session that changed the settings of the whole app', async ({
