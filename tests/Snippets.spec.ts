@@ -119,8 +119,8 @@ spectralProfileWidget.requestMoment();
 // Open an image
 const file = await app.openFile("./${fixtureRelativePath}", "M17_SWex.fits");
 
-// Create a line region
-const region = await file.regionSet.addRegionAsync(1, [{x: 180, y: 180}, {x: 350, y: 350}]);
+// Create a line region across the image, which has 176 by 176 pixels
+const region = await file.regionSet.addRegionAsync(1, [{x: 20, y: 20}, {x: 150, y: 150}]);
 
 // Create a pv generator widget
 app.widgetsStore.createFloatingWidgetOfType("pv-generator");
