@@ -217,7 +217,7 @@ test.describe('Workspace snapshot of widgets', () => {
             rowCount: 3,
             filtered: true,
             sort: { columnName: 'Shifted Frequency', sortingType: 1 },
-            selectedRows: [1],
+            selectedRowRanges: [[1, 1]],
         });
 
         await onApp(page, (app) =>
