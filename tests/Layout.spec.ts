@@ -48,9 +48,7 @@ test('Workspace save retries and restores the image channel', async ({
     await expect(save).toBeDisabled();
     await dialog.getByPlaceholder('Enter workspace name').fill(name);
     await save.click();
-    await expect(
-        page.getByText('Error saving workspace', { exact: true }),
-    ).toBeVisible();
+    await expect(page.getByText(/^Error saving workspace\b/)).toBeVisible();
     expect(saved).toBeUndefined();
     await expect(save).toBeEnabled();
     await save.click();

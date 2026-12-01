@@ -1696,9 +1696,7 @@ test.describe('Workspace', () => {
         await dialog.getByPlaceholder('Enter workspace name').fill('retry');
         database.failWrites = true;
         await dialog.getByRole('button', { name: 'Save', exact: true }).click();
-        await expect(
-            page.getByText('Error saving workspace', { exact: true }),
-        ).toBeVisible();
+        await expect(page.getByText(/^Error saving workspace\b/)).toBeVisible();
         await expect(dialog).toBeVisible();
         expect(database.writes).toBe(0);
         database.failWrites = false;
@@ -2054,7 +2052,10 @@ test.describe('Workspace', () => {
     test('Omits an oversized selection entirely and reports one save warning', async ({
         page,
     }, info) => {
-        const count = 100_001;
+        // Every other row is selected, so that each selected row is a run of its own: one run more
+        // than a workspace keeps.
+        const selectedCount = 100_001;
+        const count = selectedCount * 2;
         await page.route('**/sim-tap/sync?**', (route) =>
             route.fulfill({
                 json: {
@@ -2086,7 +2087,7 @@ test.describe('Workspace', () => {
         await openWorkspace(page, 'large-source');
         // Avoid 100,001 DOM clicks: this boundary fixture uses the supported Snippets interface.
         await new PlaywrightDevPage(page).fillSnippetInput(
-            `const catalog = app.catalogStore.catalogProfileStores.values().next().value; catalog.setSelectedPointIndices(Array.from({length: ${count}}, (_, index) => index), false); app.catalogStore.getCatalogDisplayStore(catalog.catalogInfo.fileId).setShowSelectedData(true);`,
+            `const catalog = app.catalogStore.catalogProfileStores.values().next().value; catalog.setSelectedPointIndices(Array.from({length: ${selectedCount}}, (_, index) => index * 2), false); app.catalogStore.getCatalogDisplayStore(catalog.catalogInfo.fileId).setShowSelectedData(true);`,
         );
         const saved = await save(page, database, 'large-selection');
         expect(saved.catalogs[0].selection).toBeUndefined();
@@ -2097,7 +2098,7 @@ test.describe('Workspace', () => {
             }),
         ).toHaveCount(1);
         expect((await workspaceWarnings(page)).join('\n')).toContain(
-            '100001 rows are selected',
+            'runs of consecutive rows',
         );
         await openWorkspace(page, 'large-selection');
         expect((await catalogState(page))[0]).toMatchObject({
