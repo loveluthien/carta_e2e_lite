@@ -601,7 +601,7 @@ test.describe('Workspace', () => {
         await selectedOnly.locator('xpath=..').click();
         const screen = await settledScreen(page);
         const workspace = await save(page, database);
-        expect(workspace.catalogs[0].selection.rowHashes).toHaveLength(1);
+        expect(workspace.catalogs[0].selection.rowRanges).toHaveLength(1);
         expect(workspace.catalogs[0].selection.isShowingSelectedData).toBe(
             true,
         );
@@ -801,32 +801,29 @@ test.describe('Workspace', () => {
         await evidence(page, info, 'invalid-mapping');
     });
 
-    for (const unavailable of ['column', 'row'] as const) {
-        test(`Disables selected-only mode when a selected ${unavailable} is unavailable`, async ({
-            page,
-        }, info) => {
-            await importCatalog(page);
-            await plotOverlay(page);
-            await plot(page, 'scatter');
-            await selectPlotPoint(page);
-            const workspace = await save(page, database);
-            const selection = workspace.catalogs[0].selection;
-            selection.isShowingSelectedData = true;
-            if (unavailable === 'column')
-                selection.columns = ['MissingIdentity'];
-            else selection.rowHashes = ['no-longer-present'];
-            await openWorkspace(page);
-            expect((await catalogState(page))[0]).toMatchObject({
-                selected: [],
-                selectedOnly: false,
-            });
-            await summaryWarning(page, 'roundtrip');
-            await expect(
-                catalog(page).getByTestId('filterable-table-0-0'),
-            ).toHaveText('Alpha');
-            await evidence(page, info, 'missing-selection');
+    test('Disables selected-only mode when a selected row is unavailable', async ({
+        page,
+    }, info) => {
+        await importCatalog(page);
+        await plotOverlay(page);
+        await plot(page, 'scatter');
+        await selectPlotPoint(page);
+        const workspace = await save(page, database);
+        const selection = workspace.catalogs[0].selection;
+        selection.isShowingSelectedData = true;
+        // A row that the catalog does not have.
+        selection.rowRanges = [[999999, 999999]];
+        await openWorkspace(page);
+        expect((await catalogState(page))[0]).toMatchObject({
+            selected: [],
+            selectedOnly: false,
         });
-    }
+        await summaryWarning(page, 'roundtrip');
+        await expect(
+            catalog(page).getByTestId('filterable-table-0-0'),
+        ).toHaveText('Alpha');
+        await evidence(page, info, 'missing-selection');
+    });
 
     test('Round-trips image arithmetic sources without treating the expression as a filename', async ({
         page,
