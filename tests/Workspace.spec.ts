@@ -6708,6 +6708,63 @@ blend.addSelectedFrame(app.frames[1]);
             await evidence(page, info, 'wcs-overlay-image-coordinates');
         });
 
+        test('Restores the coordinate system that AUTO showed, when the restore loads another image last', async ({
+            page,
+        }, info) => {
+            const system = () =>
+                page.evaluate(
+                    () =>
+                        (window as any).app.overlaySettings.global
+                            .explicitSystem,
+                );
+            // AUTO shows the system of the image loaded last: ICRS.
+            await load(page, 'disk_0.fits');
+            await load(page, 'dice_four.fits', true);
+            await expect.poll(system).toBe('ICRS');
+            // Put the ICRS image first in the list. The restore opens the images in the order of the list, so the FK5 image is loaded last.
+            await page.evaluate(() =>
+                (window as any).app.reorderFrame(1, 0, 1),
+            );
+            await expect
+                .poll(() =>
+                    page.evaluate(() =>
+                        (window as any).app.frames.map(
+                            (frame: any) => frame.filename,
+                        ),
+                    ),
+                )
+                .toEqual(['dice_four.fits', 'disk_0.fits']);
+            expect(await system()).toBe('ICRS');
+
+            const workspace = await save(page, database);
+            expect(
+                workspace.files.map((file: any) => file.source.filename),
+            ).toEqual(['dice_four.fits', 'disk_0.fits']);
+            expect(
+                imageViews(workspace.layout)[0].widgetSettings.wcsOverlay
+                    .global,
+            ).toMatchObject({ system: 'AUTO', defaultSystem: 'ICRS' });
+
+            await openWorkspace(page);
+            await expect
+                .poll(() =>
+                    page.evaluate(() =>
+                        (window as any).app.frames.map(
+                            (frame: any) => frame.filename,
+                        ),
+                    ),
+                )
+                .toEqual(['dice_four.fits', 'disk_0.fits']);
+            await expect.poll(system).toBe('ICRS');
+            expect(
+                await page.evaluate(
+                    () => (window as any).app.overlaySettings.global.system,
+                ),
+            ).toBe('AUTO');
+            expect(await workspaceWarnings(page)).toEqual([]);
+            await evidence(page, info, 'wcs-overlay-auto-system');
+        });
+
         test('Leaves the WCS overlay out of a saved layout, and leaves the overlay alone when the layout is applied', async ({
             page,
         }, info) => {
