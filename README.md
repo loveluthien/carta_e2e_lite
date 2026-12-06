@@ -30,6 +30,8 @@ npm test -- --project=test-group5
 
 The groups only name the snapshot files now; they no longer run one after another. Set `CARTA_BACKEND_URL` (for example `http://localhost:3002`) to run every worker against one backend that is already running instead.
 
+Playwright's local backend listens on loopback and enables HTTP scripting for `Scripting.spec.ts`. If you supply an external backend, start it with `--enable_scripting` to run that spec.
+
 Open the report with:
 
 ```sh

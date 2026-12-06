@@ -32,9 +32,12 @@ const backendArgumentsFor = (port: number) => [
     '--frontend_folder',
     frontendDirectory ?? '',
     '--no_browser',
+    '--host',
+    '127.0.0.1',
     '--port',
     String(port),
     '--debug_no_auth',
+    '--enable_scripting',
     '--omp_threads',
     ompThreads,
 ];
