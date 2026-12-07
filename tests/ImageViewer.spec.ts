@@ -280,6 +280,61 @@ test.describe('Image Viewer Controls', () => {
         await expect.poll(state).toEqual({ spatial: null, spectral: null });
     });
 
+    test('Closing an image during a throttled view update leaves no pending tiles', async ({
+        page,
+        carta,
+    }) => {
+        await carta.loadImage('disk_0.fits');
+        // Zoom in, so that a pan needs tiles that are not cached yet
+        await carta.setZoom(0, 4);
+        await page.evaluate(() => (window as any).app.waitForImageData());
+        await expect
+            .poll(() =>
+                page.evaluate(
+                    () => (window as any).app.tileService.remainingTiles,
+                ),
+            )
+            .toBe(0);
+
+        // View updates are throttled to one call per 50 ms, with a trailing call.
+        // Pan twice within 50 ms, so that the second pan waits in the trailing
+        // call, then close the image before the trailing call runs.
+        const remainingTiles = await page.evaluate(async () => {
+            const app = (window as any).app;
+            const delay = (ms: number) =>
+                new Promise((resolve) => setTimeout(resolve, ms));
+            const frame = app.activeFrame;
+            frame.setCenter(100, 100);
+            await delay(10);
+            frame.setCenter(400, 400);
+            await delay(10);
+            app.closeCurrentFile(false);
+            await delay(300);
+            return {
+                frames: app.frames.length,
+                tiles: app.tileService.remainingTiles,
+            };
+        });
+        expect(remainingTiles).toEqual({ frames: 0, tiles: 0 });
+
+        // The next image loads all its tiles, so the image data is ready
+        await carta.loadImage('M17_SWex.fits');
+        const isReady = await page.evaluate(() =>
+            Promise.race([
+                (window as any).app.waitForImageData().then(() => true),
+                new Promise((resolve) =>
+                    setTimeout(() => resolve(false), 10_000),
+                ),
+            ]),
+        );
+        expect(isReady).toBe(true);
+        expect(
+            await page.evaluate(
+                () => (window as any).app.tileService.remainingTiles,
+            ),
+        ).toBe(0);
+    });
+
     test('Ruler creation renders a measured region', async ({
         page,
         carta,
