@@ -669,7 +669,89 @@ test.describe('Spatial Profilers', () => {
             'HD163296_13CO_2-1_subimage_x_region1_binning.png',
         );
     });
+
+    test('Spatial profile top WCS axis labels leave space between them', async ({
+        page,
+    }) => {
+        // carta-frontend #3123: PlotContainerComponent.tsx skipLinearLongTicks ran in
+        // afterTickToLabelConversion and measured the tick spacing with getPixelForValue,
+        // which still used the axis width of the previous layout pass. The top axis then
+        // kept every label of the default-layout spatial profiler, and they touched.
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.loadImage('HD163296_13CO_2-1_subimage.fits');
+        await carta.applyLayout(LayoutName.Default);
+
+        await page.getByTestId('point-region-shortcut-button').click();
+        await page.locator('.region-stage > .konvajs-content > canvas').click({
+            position: { x: 300, y: 130 },
+        });
+        await page.locator('#SpatialProfilerButton').click();
+
+        const profiler = page.getByTestId('spatial-profiler-0-content');
+        await expect.poll(() => topAxisLabels(page)).not.toBeNull();
+        const labels = (await topAxisLabels(page))!;
+        expect(labels.length).toBeGreaterThanOrEqual(2);
+        // Every label is a WCS time such as 17:56:21.405.
+        for (const { text } of labels) {
+            expect(text).toMatch(/^17:56:21\.\d{3}$/);
+        }
+        // Measure each label with the font the axis draws it in. Chart.js keeps
+        // labels that touch (autoSkipPadding is 3 px), so require at least that
+        // much space between neighbouring labels.
+        for (let i = 1; i < labels.length; i++) {
+            const gap =
+                labels[i].x -
+                labels[i - 1].x -
+                (labels[i].width + labels[i - 1].width) / 2;
+            expect(
+                gap,
+                `space between ${labels[i - 1].text} and ${labels[i].text}`,
+            ).toBeGreaterThanOrEqual(3);
+        }
+        await carta.screenShot(
+            profiler.locator('.profile-plot > .line-plot-component'),
+            'HD163296_13CO_2-1_subimage_x_top_axis.png',
+        );
+    });
 });
+
+// The top axis labels of the first spatial profiler, with their final centres
+// and their widths in the axis font. Null until the profile is drawn.
+async function topAxisLabels(page: Page) {
+    return page
+        .locator(
+            '[data-testid="spatial-profiler-0-content"] .profile-plot canvas[role="img"]',
+        )
+        .evaluate((canvas: HTMLCanvasElement) => {
+            let fiber = (canvas as any)[
+                Object.keys(canvas).find((key) =>
+                    key.startsWith('__reactFiber$'),
+                )!
+            ];
+            while (fiber && !fiber.stateNode?.plotRef) fiber = fiber.return;
+            const chart = fiber?.stateNode?.plotRef;
+            const scale = chart?.scales?.['x-secondary'];
+            if (
+                !scale?.ticks?.length ||
+                !chart.data.datasets[0]?.data?.length
+            ) {
+                return null;
+            }
+            const ctx = chart.ctx as CanvasRenderingContext2D;
+            ctx.save();
+            const labels = scale.ticks.map((tick: any, i: number) => {
+                ctx.font = scale._resolveTickFontOptions(i).string;
+                return {
+                    text: String(tick.label),
+                    x: scale.getPixelForValue(tick.value),
+                    width: ctx.measureText(String(tick.label)).width,
+                };
+            });
+            ctx.restore();
+            return labels;
+        });
+}
 
 test.describe('Spectral Profilers', () => {
     test('Spectral widget', async ({ page }) => {
