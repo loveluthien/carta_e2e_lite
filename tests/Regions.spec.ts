@@ -956,14 +956,9 @@ test.describe('Regions', () => {
         await expect
             .poll(() => regionRgbCount(page, [255, 255, 255]))
             .toBeGreaterThan(0);
-        test.fail(
-            true,
-            'Known defect (CARTAvis/carta-frontend#3124): after the compass label offsets change, the store holds the new offsets but the viewer still draws the labels at their default positions.',
+        await expect(page.getByTestId('viewer-div')).toHaveScreenshot(
+            'all-annotations-styled.png',
         );
-        // Soft, so the lock and visibility checks below still run.
-        await expect
-            .soft(page.getByTestId('viewer-div'))
-            .toHaveScreenshot('all-annotations-styled.png');
         await expect(list).toHaveScreenshot('all-annotations-list.png');
 
         // Exercise the annotation dialog's lock and visibility actions on the ruler.
