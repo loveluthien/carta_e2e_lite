@@ -1,12 +1,13 @@
-import { copyFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { test, expect } from '../fixtures';
+import { test, expect, type Page } from '../fixtures';
 import {
     activate,
     checkMap,
     control,
     fault,
+    fixtureBrowserPath,
     fixtureFolder,
     generate,
     getFrames,
@@ -771,5 +772,169 @@ test.describe('Backend Cancellation and Load Failure', () => {
             .toBe(false);
         expect(await getFrames(page)).toHaveLength(1);
         await generate(page, ['0']);
+    });
+});
+
+// The moment image's HISTORY records the spectral system the request was made
+// in, with the channel range converted to physical ranges in that system
+// (carta-frontend#2569, carta-backend#1491). HISTORY lives in the image log,
+// so it shows once the moment image is saved.
+test.describe('Moment Image History', () => {
+    const channelValues = (page: Page) =>
+        page.evaluate(() =>
+            Array.from(
+                (window as any).app.activeFrame.channelValues as number[],
+            ),
+        );
+
+    // Saves the active image as FITS in the fixture folder; returns its HISTORY.
+    async function saveAndReadHistory(page: Page, filename: string) {
+        const carta = new PlaywrightDevPage(page);
+        await carta.selectMenuItem('File', 'Save Image');
+        const browser = page.getByTestId('file-browser-dialog');
+        await browser.locator('.edit-path-button').click();
+        const directory = browser.getByPlaceholder(
+            'Input directory path with respect to the top level folder',
+        );
+        await directory.fill(fixtureBrowserPath.slice(1));
+        await directory.press('Enter');
+        // A generated image saves as CASA unless FITS is chosen.
+        await browser.getByRole('button', { name: /^(CASA|FITS)$/ }).click();
+        await page.getByRole('menuitem', { name: 'FITS', exact: true }).click();
+        await expect(
+            browser.getByRole('button', { name: 'FITS', exact: true }),
+        ).toBeVisible();
+        await browser.getByPlaceholder('Enter file name').fill(filename);
+        await browser
+            .getByRole('button', { name: 'Save', exact: true })
+            .click();
+        await expect(browser).toBeHidden({ timeout: 30_000 });
+        const output = path.join(fixtureFolder, filename);
+        await expect.poll(() => existsSync(output)).toBe(true);
+        // 80-character cards up to END; HISTORY text starts at column 9.
+        const cards: string[] = [];
+        const bytes = readFileSync(output);
+        for (let i = 0; i < bytes.length; i += 80) {
+            const card = bytes.subarray(i, i + 80).toString('ascii');
+            if (card.startsWith('END ')) break;
+            cards.push(card);
+        }
+        return cards
+            .filter((c) => c.startsWith('HISTORY'))
+            .map((c) => c.slice(8).trim());
+    }
+
+    // Shows a saved file's header in the file browser and checks a line.
+    async function expectFileBrowserHeaderLine(
+        page: Page,
+        filename: string,
+        text: string,
+    ) {
+        await new PlaywrightDevPage(page).selectMenuItem('File', 'Open Image');
+        const browser = page.getByTestId('file-browser-dialog');
+        const filter = browser.getByPlaceholder(
+            'Filter by filename with fuzzy search',
+        );
+        await filter.fill(filename);
+        await filter.press('Enter');
+        await browser.getByText(filename, { exact: true }).click();
+        await browser.getByRole('tab', { name: 'Header', exact: true }).click();
+        const entries = browser.locator('.header-entry');
+        await expect(entries.first()).toBeVisible();
+        const entry = entries.filter({ hasText: text });
+        // The header list is virtualized: scroll until the line is rendered.
+        await expect
+            .poll(async () => {
+                if (await entry.count()) return true;
+                await browser
+                    .locator('.header-list')
+                    .evaluate((e) => (e.scrollTop += e.clientHeight / 2));
+                return false;
+            })
+            .toBe(true);
+        await expect(entry.first()).toContainText('HISTORY');
+        await browser
+            .getByTestId('file-browser-dialog-header-close-button')
+            .click();
+    }
+
+    const rangeValues = (lines: string[], label: string) => {
+        const line = lines.find((l) => l.startsWith(`${label}:`));
+        expect(
+            line,
+            `Missing "${label}" in ${JSON.stringify(lines)}`,
+        ).toBeTruthy();
+        return line!
+            .match(/\[([^,\]]+),\s*([^\]]+)\]/)!
+            .slice(1, 3)
+            .map(Number);
+    };
+
+    test('Records the selected spectral system and its frequency range', async ({
+        page,
+    }) => {
+        const filename = `moment-history-${randomUUID()}.fits`;
+        try {
+            await open(page);
+            const coordinate = panel(page).getByTestId(
+                'spectral-profiler-coordinate-dropdown',
+            );
+            const system = group(page, 'System').locator('select');
+            await coordinate.selectOption('Frequency (GHz)');
+            await system.selectOption('LSRK');
+            const lsrk = await channelValues(page);
+            await system.selectOption('LSRD');
+            await expect.poll(() => channelValues(page)).not.toEqual(lsrk);
+            const lsrd = await channelValues(page);
+            // The two systems differ here by more than a channel, so the
+            // HISTORY range tells them apart.
+            const channelWidth = Math.abs(lsrk[1] - lsrk[0]);
+            expect(Math.abs(lsrd[1] - lsrk[1])).toBeGreaterThan(channelWidth);
+
+            await range(page, 'spectral', lsrd[1], lsrd[3]);
+            const [map] = await generate(page, ['0']);
+            await activate(page, map.filename);
+            const lines = await saveAndReadHistory(page, filename);
+            expect(lines).toContain('System: LSRD');
+            expect(lines).toContain('Channel range: [1, 3]');
+            // The backend (casacore) and the frontend (AST) convert the same
+            // channels to LSRD frequencies; HISTORY prints them to 1 kHz.
+            const [low, high] = rangeValues(lines, 'Frequency range');
+            expect(Math.abs(low - lsrd[1])).toBeLessThan(2e-6);
+            expect(Math.abs(high - lsrd[3])).toBeLessThan(2e-6);
+            await expectFileBrowserHeaderLine(page, filename, 'System: LSRD');
+        } finally {
+            rmSync(path.join(fixtureFolder, filename), {
+                recursive: true,
+                force: true,
+            });
+        }
+    });
+
+    test('Uses the SPECSYS system when no system is selected', async ({
+        page,
+    }) => {
+        const filename = `moment-history-${randomUUID()}.fits`;
+        try {
+            // SPECSYSA (an alternate axis description) comes before SPECSYS.
+            await open(page, 'specsysa-cube.fits');
+            await page.getByTestId('viewer-div').hover();
+            await expect(
+                page.getByTestId('viewer-cursor-info-bar'),
+            ).toContainText('Frequency (LSRK):');
+            await expect(group(page, 'System').locator('select')).toHaveValue(
+                'LSRK',
+            );
+            const [map] = await generate(page, ['0'], 'specsysa-cube.fits');
+            await activate(page, map.filename);
+            const lines = await saveAndReadHistory(page, filename);
+            expect(lines).toContain('System: LSRK');
+            expect(lines).toContain('Channel range: [0, 4]');
+        } finally {
+            rmSync(path.join(fixtureFolder, filename), {
+                recursive: true,
+                force: true,
+            });
+        }
     });
 });
