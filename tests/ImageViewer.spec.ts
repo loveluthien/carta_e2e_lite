@@ -2163,7 +2163,7 @@ test.describe('Image Viewer', () => {
         ).not.toBeChecked();
     });
 
-    test('Changing the label visibility preference hides labels in the open image', async ({
+    test('A changed label visibility preference applies when the next image loads', async ({
         page,
         carta,
     }) => {
@@ -2193,24 +2193,26 @@ test.describe('Image Viewer', () => {
         await expect(labelsVisible).not.toBeChecked();
         await page.getByTestId('preference-dialog-header-close-button').click();
 
-        // The preference applies to the open image at once, without loading another image
-        await expect.poll(labelsShown).toBe(false);
+        // The preference is a default for new images: the open image keeps its labels
+        expect(await labelsShown()).toBe(true);
         await page.getByTestId('image-view-header-settings-button').click();
         await page.getByRole('tab', { name: 'Labels', exact: true }).click();
         const labels = page.getByRole('tabpanel', {
             name: 'Labels',
             exact: true,
         });
-        await expect(
-            settingsField(labels, /^Visible$/).getByRole('checkbox'),
-        ).not.toBeChecked();
+        const labelsSwitch = settingsField(labels, /^Visible$/).getByRole(
+            'checkbox',
+        );
+        await expect(labelsSwitch).toBeChecked();
 
-        // Appending an image keeps them hidden
+        // Appending an image applies it
         await carta.loadImage('cube.fits', true);
         await expect
             .poll(() => page.evaluate(() => (window as any).app.frames.length))
             .toBe(2);
         await expect.poll(labelsShown).toBe(false);
+        await expect(labelsSwitch).not.toBeChecked();
     });
 
     test('Image viewer settings: colorbar', async ({
