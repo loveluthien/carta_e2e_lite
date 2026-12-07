@@ -700,6 +700,19 @@ test.describe('Spatial Profilers', () => {
             'HD163296_13CO_2-1_subimage_x_top_axis.png',
         );
 
+        // A slightly narrower window keeps the same labels. Chart.js autoSkip,
+        // which keeps ticks from the left, used to pick them here instead and
+        // drop the rightmost label.
+        await page.setViewportSize({ width: 1880, height: 1080 });
+        await expect
+            .poll(async () => (await topAxisLabels(page))?.plotWidth)
+            .toBeLessThan(wide.plotWidth);
+        const narrower = (await topAxisLabels(page))!;
+        expect(narrower.labels.map((label) => label.text)).toEqual(
+            wide.labels.map((label) => label.text),
+        );
+        expectSpacedWcsLabels(narrower.labels);
+
         // At this width, the docked profiler may still crowd two labels after
         // Chart.js has fitted the axes.
         await page.setViewportSize({ width: 600, height: 1080 });
