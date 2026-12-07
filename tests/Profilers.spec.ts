@@ -689,32 +689,48 @@ test.describe('Spatial Profilers', () => {
         await page.locator('#SpatialProfilerButton').click();
 
         const profiler = page.getByTestId('spatial-profiler-0-content');
-        await expect.poll(() => topAxisLabels(page)).not.toBeNull();
-        const labels = (await topAxisLabels(page))!;
-        expect(labels.length).toBeGreaterThanOrEqual(2);
-        // Every label is a WCS time such as 17:56:21.405.
-        for (const { text } of labels) {
-            expect(text).toMatch(/^17:56:21\.\d{3}$/);
-        }
-        // Measure each label with the font the axis draws it in. Chart.js keeps
-        // labels that touch (autoSkipPadding is 3 px), so require at least that
-        // much space between neighbouring labels.
-        for (let i = 1; i < labels.length; i++) {
-            const gap =
-                labels[i].x -
-                labels[i - 1].x -
-                (labels[i].width + labels[i - 1].width) / 2;
-            expect(
-                gap,
-                `space between ${labels[i - 1].text} and ${labels[i].text}`,
-            ).toBeGreaterThanOrEqual(3);
-        }
+        await expect
+            .poll(async () => (await topAxisLabels(page))?.plotWidth)
+            .toBeGreaterThan(700);
+        const wide = (await topAxisLabels(page))!;
+        expect(wide.labels.length).toBeGreaterThanOrEqual(2);
+        expectSpacedWcsLabels(wide.labels);
         await carta.screenShot(
             profiler.locator('.profile-plot > .line-plot-component'),
             'HD163296_13CO_2-1_subimage_x_top_axis.png',
         );
+
+        // At this width, the docked profiler may still crowd two labels after
+        // Chart.js has fitted the axes.
+        await page.setViewportSize({ width: 600, height: 1080 });
+        await expect
+            .poll(async () => {
+                const axis = await topAxisLabels(page);
+                return axis && axis.plotWidth < 250 && axis.xSpan < wide.xSpan;
+            })
+            .toBe(true);
+        expectSpacedWcsLabels((await topAxisLabels(page))!.labels);
     });
 });
+
+function expectSpacedWcsLabels(
+    labels: { text: string; x: number; width: number }[],
+) {
+    expect(labels.length).toBeGreaterThan(0);
+    for (const { text } of labels) {
+        expect(text).toMatch(/^17:56:21\.\d{3}$/);
+    }
+    for (let i = 1; i < labels.length; i++) {
+        const gap =
+            labels[i].x -
+            labels[i - 1].x -
+            (labels[i].width + labels[i - 1].width) / 2;
+        expect(
+            gap,
+            `space between ${labels[i - 1].text} and ${labels[i].text}`,
+        ).toBeGreaterThanOrEqual(3);
+    }
+}
 
 // The top axis labels of the first spatial profiler, with their final centres
 // and their widths in the axis font. Null until the profile is drawn.
@@ -740,16 +756,28 @@ async function topAxisLabels(page: Page) {
             }
             const ctx = chart.ctx as CanvasRenderingContext2D;
             ctx.save();
-            const labels = scale.ticks.map((tick: any, i: number) => {
-                ctx.font = scale._resolveTickFontOptions(i).string;
-                return {
-                    text: String(tick.label),
-                    x: scale.getPixelForValue(tick.value),
-                    width: ctx.measureText(String(tick.label)).width,
-                };
-            });
+            const labels = scale
+                .getLabelItems()
+                .map(({ label, font, options }) => {
+                    ctx.font = font.string;
+                    return {
+                        text: String(label),
+                        x: options.translation[0],
+                        width: ctx.measureText(String(label)).width,
+                    };
+                });
             ctx.restore();
-            return labels;
+            if (
+                !labels.length ||
+                !labels.every(({ text }) => /^17:56:21\.\d{3}$/.test(text))
+            ) {
+                return null;
+            }
+            return {
+                plotWidth: chart.width,
+                xSpan: scale.max - scale.min,
+                labels,
+            };
         });
 }
 
