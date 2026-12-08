@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from '../fixtures';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fixtureBrowserPath, PlaywrightDevPage } from '../utilities';
@@ -821,7 +821,8 @@ test.describe('Regions', () => {
                 .filter({ visible: true })
                 .first();
             await input.fill(value);
-            await input.press('Tab');
+            // Tab can select the next region through CARTA's global shortcut.
+            await input.blur();
         };
         for (const [index, annotation] of annotationTypes.entries()) {
             await list

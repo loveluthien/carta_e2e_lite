@@ -8,3 +8,7 @@ node_modules/
 /playwright/.auth/
 /setting.env
 /backend.log
+/tmp
+/reviews
+/backend-logs
+/.carta-homes
