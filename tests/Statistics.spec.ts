@@ -638,13 +638,15 @@ test.describe('Extra statistics quantities', () => {
                         const actual: number[][] | undefined = await series();
                         return (
                             actual?.length === expected.length &&
-                            actual.every((curve, i) =>
-                                curve.every(
-                                    // float32 backend: 1e-6 relative.
-                                    (y, j) =>
-                                        Math.abs(y - expected[i][j]) <=
-                                        Math.abs(expected[i][j]) * 1e-6,
-                                ),
+                            actual.every(
+                                (curve, i) =>
+                                    curve.length === expected[i].length &&
+                                    curve.every(
+                                        // float32 backend: 1e-6 relative.
+                                        (y, j) =>
+                                            Math.abs(y - expected[i][j]) <=
+                                            Math.abs(expected[i][j]) * 1e-6,
+                                    ),
                             )
                         );
                     })
@@ -658,19 +660,21 @@ test.describe('Extra statistics quantities', () => {
                 await expect(
                     page.getByRole('menuitem', { name, exact: true }),
                 ).toHaveAttribute('aria-disabled', 'true');
-            await page
-                .getByRole('menuitem', { name: 'Median', exact: true })
-                .getByText('Median', { exact: true })
-                .hover();
+            const disabledMedian = page.getByRole('menuitem', {
+                name: 'Median',
+                exact: true,
+            });
+            await disabledMedian.hover({
+                force: true,
+                position: { x: 8, y: 10 },
+            });
             await expect(
                 page.locator('.bp6-tooltip', {
                     hasText:
                         'Enable this quantity in Preferences → Statistics.',
                 }),
             ).toBeVisible();
-            await page
-                .getByRole('menuitem', { name: 'Median', exact: true })
-                .click({ force: true });
+            await disabledMedian.click({ force: true });
             await page.keyboard.press('Escape');
             await expect(statistic).toHaveText('Mean');
 
