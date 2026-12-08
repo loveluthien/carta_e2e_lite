@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+
 import { test, expect, type Locator, type Page } from '../fixtures';
 import { PlaywrightDevPage, pixel } from '../utilities';
 
@@ -367,5 +369,369 @@ test.describe('Computed polarization statistics', () => {
         await expect(
             page.locator('.histogram-widget .histogram-plot'),
         ).toHaveScreenshot('pangle-histogram.png', { maxDiffPixelRatio: 0.02 });
+    });
+});
+
+// cube.fits at channel z: spectrum(x)[z] * (1 + y/16), spectrum = [-2,-1,0,1,2]
+// for column x = 2 and [1,2,4,8,16] elsewhere, with a NaN at (1, 1).
+function cubeSamples(channel: number) {
+    const values: number[] = [];
+    for (let y = 0; y < 16; y++)
+        for (let x = 0; x < 16; x++) {
+            if (x === 1 && y === 1) continue;
+            const spectrum = x === 2 ? [-2, -1, 0, 1, 2] : [1, 2, 4, 8, 16];
+            values.push(spectrum[channel] * (1 + y / 16));
+        }
+    return values;
+}
+
+// Quantile conventions differ between the nearest-rank and interpolated
+// definitions only between two different neighbours. The fixture puts every
+// quantile on a plateau of equal values, so both definitions agree; assert
+// that instead of depending on the backend's convention.
+function quantile(values: number[], q: number) {
+    const sorted = [...values].sort((a, b) => a - b);
+    const position = q * (sorted.length - 1);
+    const [low, high] = [Math.floor(position), Math.ceil(position)];
+    expect(sorted[low]).toBe(sorted[high]);
+    expect(sorted[Math.ceil(q * sorted.length) - 1]).toBe(sorted[low]);
+    return sorted[low];
+}
+
+function extraStatistics(values: number[]) {
+    const median = quantile(values, 0.5);
+    const q1 = quantile(values, 0.25);
+    const q3 = quantile(values, 0.75);
+    return {
+        Median: median,
+        Q1: q1,
+        Q3: q3,
+        'Quartile (Q3-Q1)': q3 - q1,
+        MedAbsDevMed: quantile(
+            values.map((value) => Math.abs(value - median)),
+            0.5,
+        ),
+    };
+}
+
+const EXTRA_NAMES = ['Median', 'Q1', 'Q3', 'Quartile (Q3-Q1)', 'MedAbsDevMed'];
+const BASIC_NAMES = [
+    'NumPixels',
+    'Sum',
+    'FluxDensity',
+    'Mean',
+    'StdDev',
+    'Min',
+    'Max',
+    'Extrema',
+    'RMS',
+    'SumSq',
+];
+
+// Match the name cell exactly: "Quartile (Q3-Q1)" is not a safe RegExp.
+const extraValue = (table: Locator, name: string) =>
+    table
+        .locator('tbody tr')
+        .filter({
+            has: table.page().getByRole('cell', { name, exact: true }),
+        })
+        .locator('td')
+        .nth(1);
+
+const preferenceDialog = (page: Page) =>
+    page.getByRole('dialog', { name: 'Preferences', exact: true });
+
+async function openStatisticsPreferences(page: Page) {
+    await page.getByTestId('preference-dialog-button').click();
+    const dialog = preferenceDialog(page);
+    await expect(dialog).toBeVisible();
+    const tab = dialog.getByRole('tab', { name: 'Statistics', exact: true });
+    await expect(tab).toBeVisible();
+    await tab.click();
+    return dialog;
+}
+
+async function closePreferences(page: Page) {
+    await page.getByTestId('preference-dialog-header-close-button').click();
+    await expect(preferenceDialog(page)).toBeHidden();
+}
+
+// Blueprint hides the checkbox input behind its label.
+async function toggle(dialog: Locator, name: string) {
+    await dialog
+        .getByRole('checkbox', { name, exact: true })
+        .locator('..')
+        .click();
+}
+
+async function storedStatistics(page: Page) {
+    return page.evaluate(() =>
+        (window as any).app.preferenceStore.preferences.get('statistics'),
+    );
+}
+
+test.describe('Extra statistics quantities', () => {
+    test.setTimeout(60_000);
+
+    test('Statistics widget shows, exports and hides the quantities enabled in Preferences', async ({
+        page,
+    }, testInfo) => {
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.resetAllPreferences();
+        try {
+            await carta.loadImage('cube.fits');
+            await createFullImageRegion(page, 'cube.fits');
+            await carta.selectMenuItem('Widgets', 'Statistics Widget');
+            const widget = page.getByTestId('stats-0-content');
+            const table = widget.getByTestId('statistics-table');
+            await widget.getByTestId('region-dropdown').selectOption('1');
+            const names = () =>
+                table.locator('tbody tr td:first-child').allInnerTexts();
+
+            // Off by default: only the basic quantities are listed.
+            await expect.poll(names).toEqual(BASIC_NAMES);
+
+            const dialog = await openStatisticsPreferences(page);
+            const tabPanel = dialog.getByRole('tabpanel');
+            await expect(tabPanel.getByRole('checkbox')).toHaveCount(6);
+            for (const name of ['Select all', ...EXTRA_NAMES])
+                await expect(
+                    tabPanel.getByRole('checkbox', { name, exact: true }),
+                ).not.toBeChecked();
+            const selectAll = tabPanel.getByRole('checkbox', {
+                name: 'Select all',
+                exact: true,
+            });
+
+            // One quantity: its row appears after the basic ones, and
+            // "Select all" becomes indeterminate.
+            await toggle(tabPanel, 'Median');
+            await expect.poll(names).toEqual([...BASIC_NAMES, 'Median']);
+            await expect(selectAll).toHaveJSProperty('indeterminate', true);
+            await expect(
+                tabPanel.getByRole('checkbox', { name: 'Median', exact: true }),
+            ).toBeChecked();
+
+            await toggle(tabPanel, 'Select all');
+            await expect(selectAll).toBeChecked();
+            await expect(selectAll).toHaveJSProperty('indeterminate', false);
+            await expect.poll(names).toEqual([...BASIC_NAMES, ...EXTRA_NAMES]);
+            expect(await storedStatistics(page)).toEqual(
+                expect.arrayContaining([19, 20, 21, 22, 23]),
+            );
+
+            const expected = extraStatistics(cubeSamples(0));
+            for (const [name, value] of Object.entries(expected)) {
+                await expect
+                    .poll(async () =>
+                        (await extraValue(table, name).innerText()).trim(),
+                    )
+                    .toBe(`${value.toExponential(12)} K`);
+            }
+
+            // The TSV export lists the same rows as the table. The dialog
+            // covers the widget, whose toolbar shows only on hover.
+            await closePreferences(page);
+            await table.hover();
+            const pending = page.waitForEvent('download');
+            await widget
+                .locator('.stats-export-data a')
+                .filter({ has: page.locator('[data-icon="th"]') })
+                .click();
+            const download = await pending;
+            const exported = (await readFile((await download.path())!))
+                .toString()
+                .split('\n')
+                .filter((line) => line && !line.startsWith('#'))
+                .map((line) => line.split('\t'));
+            expect(exported.map((row) => row[0].trim())).toEqual([
+                ...BASIC_NAMES,
+                ...EXTRA_NAMES,
+            ]);
+            for (const [name, value] of Object.entries(expected)) {
+                const row = exported.find((cells) => cells[0].trim() === name)!;
+                expect(Number.parseFloat(row[1])).toBe(
+                    Number.parseFloat(value.toExponential(12)),
+                );
+                expect(row[2]).toBe('K');
+            }
+
+            // Turning one quantity off removes only its row.
+            await openStatisticsPreferences(page);
+            await toggle(tabPanel, 'Q3');
+            await expect
+                .poll(names)
+                .toEqual([
+                    ...BASIC_NAMES,
+                    'Median',
+                    'Q1',
+                    'Quartile (Q3-Q1)',
+                    'MedAbsDevMed',
+                ]);
+            await expect(selectAll).toHaveJSProperty('indeterminate', true);
+
+            // "Select all" on a partial selection selects the rest.
+            await toggle(tabPanel, 'Select all');
+            await expect.poll(names).toEqual([...BASIC_NAMES, ...EXTRA_NAMES]);
+            await testInfo.attach('statistics-extra-quantities.png', {
+                body: await page.screenshot(),
+                contentType: 'image/png',
+            });
+
+            // Restore defaults on the tab turns every extra quantity off.
+            await dialog
+                .getByRole('button', { name: 'Restore defaults' })
+                .click();
+            await expect.poll(() => storedStatistics(page)).toBeUndefined();
+            await expect(selectAll).not.toBeChecked();
+            await expect.poll(names).toEqual(BASIC_NAMES);
+            await closePreferences(page);
+        } finally {
+            await carta.resetAllPreferences();
+        }
+    });
+
+    test('Spectral Profiler offers the enabled quantities and falls back to Mean', async ({
+        page,
+    }) => {
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.resetAllPreferences();
+        try {
+            await carta.loadImage('cube.fits');
+            await createFullImageRegion(page, 'cube.fits');
+            await page.evaluate(() => {
+                const frame = (window as any).app.activeFrame;
+                frame.regionSet.setFocusedRegion(
+                    frame.regionSet.regions.find(
+                        (region: any) => region.regionId === 1,
+                    ),
+                );
+            });
+            await page.locator('#SpectralProfilerButton').click();
+            const profiler = page.getByTestId('spectral-profiler-0-content');
+            const statistic = profiler.getByTestId(
+                'spectral-profiler-statistic-dropdown',
+            );
+            const series = () =>
+                page.evaluate(() =>
+                    (window as any).app.widgetsStore.spectralProfileWidgets
+                        .get('spectral-profiler-0')
+                        .plotData?.data?.map((curve: any[]) =>
+                            curve.map((point: any) => point.y),
+                        ),
+                );
+            const channels = [0, 1, 2, 3, 4];
+            const spectrum = (name: string) =>
+                channels.map(
+                    (channel) =>
+                        (extraStatistics(cubeSamples(channel)) as any)[name],
+                );
+            const mean = channels.map((channel) => {
+                const values = cubeSamples(channel);
+                return values.reduce((a, b) => a + b, 0) / values.length;
+            });
+            const expectSeries = async (expected: number[][]) =>
+                expect
+                    .poll(async () => {
+                        const actual: number[][] | undefined = await series();
+                        return (
+                            actual?.length === expected.length &&
+                            actual.every((curve, i) =>
+                                curve.every(
+                                    // float32 backend: 1e-6 relative.
+                                    (y, j) =>
+                                        Math.abs(y - expected[i][j]) <=
+                                        Math.abs(expected[i][j]) * 1e-6,
+                                ),
+                            )
+                        );
+                    })
+                    .toBe(true);
+            await expect(statistic).toHaveText('Mean');
+            await expectSeries([mean]);
+
+            // Disabled quantities are listed, cannot be chosen, and say why.
+            await statistic.click();
+            for (const name of EXTRA_NAMES)
+                await expect(
+                    page.getByRole('menuitem', { name, exact: true }),
+                ).toHaveAttribute('aria-disabled', 'true');
+            await page
+                .getByRole('menuitem', { name: 'Median', exact: true })
+                .getByText('Median', { exact: true })
+                .hover();
+            await expect(
+                page.locator('.bp6-tooltip', {
+                    hasText:
+                        'Enable this quantity in Preferences → Statistics.',
+                }),
+            ).toBeVisible();
+            await page
+                .getByRole('menuitem', { name: 'Median', exact: true })
+                .click({ force: true });
+            await page.keyboard.press('Escape');
+            await expect(statistic).toHaveText('Mean');
+
+            let dialog = await openStatisticsPreferences(page);
+            await toggle(dialog.getByRole('tabpanel'), 'Median');
+            await toggle(dialog.getByRole('tabpanel'), 'Quartile (Q3-Q1)');
+            await closePreferences(page);
+
+            await statistic.click();
+            await expect(
+                page.getByRole('menuitem', { name: 'Q1', exact: true }),
+            ).toHaveAttribute('aria-disabled', 'true');
+            await page
+                .getByRole('menuitem', { name: 'Median', exact: true })
+                .click();
+            await page.keyboard.press('Escape');
+            await expect(statistic).toHaveText('Median');
+            await expectSeries([spectrum('Median')]);
+            // Median differs from Mean on every channel of this fixture.
+            expect(
+                spectrum('Median').every(
+                    (value, i) => Math.abs(value - mean[i]) > 0.1,
+                ),
+            ).toBe(true);
+
+            // Multi-statistic mode overlays Median and Quartile.
+            const statisticMode = profiler.getByRole('checkbox', {
+                name: 'Statistic',
+                exact: true,
+            });
+            await statisticMode.locator('..').click();
+            await expect(statisticMode).toBeChecked();
+            await statistic.click();
+            await page
+                .getByRole('menuitem', {
+                    name: 'Quartile (Q3-Q1)',
+                    exact: true,
+                })
+                .click();
+            await page.keyboard.press('Escape');
+            await page.mouse.move(0, 0);
+            await expect(statistic).toContainText('Median,Quartile (Q3-Q1)');
+            await expectSeries([
+                spectrum('Median'),
+                spectrum('Quartile (Q3-Q1)'),
+            ]);
+            await expect(
+                profiler.locator('.line-plot-component'),
+            ).toHaveScreenshot('spectral-extra-statistics-overlay.png');
+
+            // Disabling one keeps the other; disabling both falls back to Mean.
+            dialog = await openStatisticsPreferences(page);
+            await toggle(dialog.getByRole('tabpanel'), 'Median');
+            await expect(statistic).toHaveText('Quartile (Q3-Q1)');
+            await expectSeries([spectrum('Quartile (Q3-Q1)')]);
+            await toggle(dialog.getByRole('tabpanel'), 'Quartile (Q3-Q1)');
+            await closePreferences(page);
+            await expect(statistic).toHaveText('Mean');
+            await expectSeries([mean]);
+        } finally {
+            await carta.resetAllPreferences();
+        }
     });
 });

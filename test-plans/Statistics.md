@@ -1,8 +1,8 @@
 # Statistics test plan
 
-**Source:** [`tests/Statistics.spec.ts`](../tests/Statistics.spec.ts) · **Cases:** 4
+**Source:** [`tests/Statistics.spec.ts`](../tests/Statistics.spec.ts) · **Cases:** 6
 
-Statistics for regions across images and Stokes planes, computed polarization components, and recomputation after animating other planes.
+Statistics for regions across images and Stokes planes, computed polarization components, recomputation after animating other planes, and the optional extra quantities.
 
 ## Setup and checks
 
@@ -34,6 +34,15 @@ In `iquv.fits`, I, Q, U and V are 1, 2, 3 and 4 × v, so each computed component
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Every computed component matches its Q, U and V formula              | Select each computed component in the Statistics polarization dropdown.                                                                                                     | The dropdown lists Current, Stokes I–V and the five computed components; each matches its formula with units K, % or deg; the viewer stays on Stokes I.                |
 | Statistics and histogram are recomputed after animating other planes | With the widget on Current, visit Stokes V on every channel, then show Ptotal and Plinear at channel 3, and Ptotal at channel 1; open the Histogram on Pangle at channel 0. | Each plane shows its own values rather than a cached plane. The Pangle histogram has exactly two non-empty bins, at its ends (16 and 239 pixels), and matches its PNG. |
+
+## Extra quantities
+
+Preferences → Statistics enables Median, Q1, Q3, Quartile (Q3-Q1) and MedAbsDevMed. They need a backend that computes them (CARTAvis/carta-backend#1625). In `cube.fits` channel z, every quantile falls on a plateau of equal values, so the nearest-rank and interpolated quantile definitions agree. The test asserts this, then computes the expected values from the formula: at channel 0, Median 1.4375 K, Q1 1.1875 K, Q3 1.6875 K, Quartile 0.5 K and MedAbsDevMed 0.25 K. Each channel scales them by the spectrum.
+
+| Test                                                                             | Action                                                                                                                                                                                                                             | Expected result                                                                                                                                                                                                                                                                                                               |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Statistics widget shows, exports and hides the quantities enabled in Preferences | Full-image region on cube.fits. In the Statistics tab, check Median, then Select all, export the TSV, uncheck Q3, Select all again, then Restore defaults.                                                                         | Off by default (ten rows). Each enabled quantity adds a row after the basic ones, with the formula value in K. Select all is indeterminate on a partial selection and selects the rest. The TSV lists the same rows and values. Restore defaults clears the preference and the rows.                                          |
+| Spectral Profiler offers the enabled quantities and falls back to Mean           | Full-image region on cube.fits with the Spectral Profiler. Open the statistic menu, enable Median and Quartile in Preferences, select Median, switch to multi-statistic mode and add Quartile, then disable Median, then Quartile. | Disabled quantities are listed but disabled, with a tooltip pointing to Preferences → Statistics, and clicking one changes nothing. Median and Quartile profiles match the formula per channel (PNG `spectral-extra-statistics-overlay.png`). Disabling Median keeps Quartile. Disabling both falls back to the Mean profile. |
 
 ## Coverage additions
 
