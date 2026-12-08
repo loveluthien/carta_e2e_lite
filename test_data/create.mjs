@@ -16,6 +16,8 @@ function write(
     varyingStokes = false,
     spectralProfile,
     spectralFrequencyStep = -1e9 / 299792.458,
+    // Cards written before RESTFRQ and SPECSYS, so they come first in the header.
+    extraCards = {},
 ) {
     const values = {
         SIMPLE: true,
@@ -50,6 +52,7 @@ function write(
         CDELT3: spectralFrequencyStep,
         BUNIT: 'K',
         ...(observationMjd === undefined ? {} : { 'MJD-OBS': observationMjd }),
+        ...extraCards,
         ...(metadata ? { RESTFRQ: 1e9, SPECSYS: 'LSRK' } : {}),
         ...(swappedAxes
             ? {
@@ -132,6 +135,23 @@ write('cube.fits');
 write('matching-cube.fits', 5, 1, true, 2, false, 2, 2);
 write('single.fits', 1);
 write('no-rest.fits', 5, 1, false);
+// An alternate-axis-description SPECSYSA ahead of SPECSYS: the native system
+// is LSRK, from SPECSYS alone.
+write(
+    'specsysa-cube.fits',
+    5,
+    1,
+    true,
+    1,
+    false,
+    0,
+    0,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    { SPECSYSA: 'BARYCENT' },
+);
 write('incompatible-spectral.fits', 5, 1, true, 1, true);
 write('iquv.fits', 5, 4);
 write('stokes-varying.fits', 5, 4, true, 1, false, 0, 0, undefined, true);
