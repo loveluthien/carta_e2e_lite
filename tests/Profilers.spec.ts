@@ -677,6 +677,8 @@ test.describe('Spatial Profilers', () => {
         // afterTickToLabelConversion and measured the tick spacing with getPixelForValue,
         // which still used the axis width of the previous layout pass. The top axis then
         // kept every label of the default-layout spatial profiler, and they touched.
+        // Labels only a few pixels apart also read as one string, so each gap is at
+        // least a fifth of the label width.
         const carta = new PlaywrightDevPage(page);
         await carta.goto();
         await carta.loadImage('HD163296_13CO_2-1_subimage.fits');
@@ -695,6 +697,13 @@ test.describe('Spatial Profilers', () => {
         const wide = (await topAxisLabels(page))!;
         expect(wide.labels.length).toBeGreaterThanOrEqual(2);
         expectSpacedWcsLabels(wide.labels);
+        // The Y profile's top axis, whose 9 labels once stood about 7 px apart.
+        await expect
+            .poll(async () => (await topAxisLabels(page, 1, Y_LABEL))?.labels)
+            .toBeTruthy();
+        const wideY = (await topAxisLabels(page, 1, Y_LABEL))!;
+        expect(wideY.labels.length).toBeGreaterThanOrEqual(2);
+        expectSpacedWcsLabels(wideY.labels, Y_LABEL);
         await carta.screenShot(
             profiler.locator('.profile-plot > .line-plot-component'),
             'HD163296_13CO_2-1_subimage_x_top_axis.png',
@@ -726,12 +735,16 @@ test.describe('Spatial Profilers', () => {
     });
 });
 
+const X_LABEL = '^17:56:21\\.\\d{3}$';
+const Y_LABEL = '^-21:57:\\d{2}\\.\\d{2}$';
+
 function expectSpacedWcsLabels(
     labels: { text: string; x: number; width: number }[],
+    pattern = X_LABEL,
 ) {
     expect(labels.length).toBeGreaterThan(0);
     for (const { text } of labels) {
-        expect(text).toMatch(/^17:56:21\.\d{3}$/);
+        expect(text).toMatch(new RegExp(pattern));
     }
     for (let i = 1; i < labels.length; i++) {
         const gap =
@@ -741,18 +754,21 @@ function expectSpacedWcsLabels(
         expect(
             gap,
             `space between ${labels[i - 1].text} and ${labels[i].text}`,
-        ).toBeGreaterThanOrEqual(3);
+        ).toBeGreaterThanOrEqual(
+            Math.max(labels[i].width, labels[i - 1].width) / 5,
+        );
     }
 }
 
-// The top axis labels of the first spatial profiler, with their final centres
-// and their widths in the axis font. Null until the profile is drawn.
-async function topAxisLabels(page: Page) {
+// The top axis labels of a spatial profiler, with their final centres and their
+// widths in the axis font. Null until the profile is drawn with labels that
+// match the pattern.
+async function topAxisLabels(page: Page, profiler = 0, pattern = X_LABEL) {
     return page
         .locator(
-            '[data-testid="spatial-profiler-0-content"] .profile-plot canvas[role="img"]',
+            `[data-testid="spatial-profiler-${profiler}-content"] .profile-plot canvas[role="img"]`,
         )
-        .evaluate((canvas: HTMLCanvasElement) => {
+        .evaluate((canvas: HTMLCanvasElement, pattern: string) => {
             let fiber = (canvas as any)[
                 Object.keys(canvas).find((key) =>
                     key.startsWith('__reactFiber$'),
@@ -782,7 +798,7 @@ async function topAxisLabels(page: Page) {
             ctx.restore();
             if (
                 !labels.length ||
-                !labels.every(({ text }) => /^17:56:21\.\d{3}$/.test(text))
+                !labels.every(({ text }) => new RegExp(pattern).test(text))
             ) {
                 return null;
             }
@@ -791,7 +807,7 @@ async function topAxisLabels(page: Page) {
                 xSpan: scale.max - scale.min,
                 labels,
             };
-        });
+        }, pattern);
 }
 
 test.describe('Spectral Profilers', () => {
