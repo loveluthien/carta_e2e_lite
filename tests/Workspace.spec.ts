@@ -2211,7 +2211,7 @@ app.updateActiveImageByFrame(first);
             layers: 1,
             alpha: [1, 1],
         });
-        // The report lists the contours that were not turned on.
+        // Close the end-of-restore report.
         await page.getByTestId('workspace-restore-report-close-button').click();
 
         // The second image is saved without its spatial match, so it cannot be a layer of the blend.

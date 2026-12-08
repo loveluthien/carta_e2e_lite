@@ -74,7 +74,7 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [WorkspaceBackend](./WorkspaceBackend.md)     |     4 | Workspaces saved to the backend through the UI, reopened in a new session over another image; replace and delete.                                                                                      |
 | [WorkspaceFullState](./WorkspaceFullState.md) |     7 | The whole state of the app before a save and after an open in a new session of a user with other preferences, with moment, PV and PV preview images, and over a used session.                          |
 | [WorkspaceSnapshot](./WorkspaceSnapshot.md)   |    39 | Session state besides images, regions and catalogs: widget, dialog, toolbar and panel settings, online query forms and generated previews.                                                             |
-| WorkspaceRoundTrip                            |    11 | A workspace that is restored and saved again writes the same file, and restores the same state in a fresh session.                                                                                     |
+| [WorkspaceRoundTrip](./WorkspaceRoundTrip.md) |    11 | Contours, vectors, regions, annotations, pan and zoom, render settings, a color blend, PV axis zoom and the docked layout come back as they looked, checked by screenshot comparison.                  |
 
 ## Coverage notes
 
