@@ -1,6 +1,6 @@
 # Layout test plan
 
-**Source:** [`tests/Layout.spec.ts`](../tests/Layout.spec.ts) · **Cases:** 7
+**Source:** [`tests/Layout.spec.ts`](../tests/Layout.spec.ts) · **Cases:** 8
 
 ## Cases
 

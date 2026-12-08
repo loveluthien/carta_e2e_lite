@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '../fixtures';
 import { randomUUID } from 'node:crypto';
 import { fixtureBrowserPath, load, PlaywrightDevPage } from '../utilities';
 import {
@@ -228,9 +228,9 @@ test.describe('Workspace saved to the backend', () => {
     test('Restores contours, a vector overlay, a region and an appended HDU matched in XY after a reload over another image', async ({
         page,
     }, info) => {
-        await load(page, 'multi-hdu.fits');
+        await load(page, 'multi-hdu-coverage.fits');
         await drawRectangle(page);
-        await appendHdu(page, 'multi-hdu.fits', '1: coverage');
+        await appendHdu(page, 'multi-hdu-coverage.fits', '1: coverage');
         const imageList = page.locator('.layer-list-widget').first();
         await imageList.getByTestId('image-list-0-matching-xy').click();
         await expect

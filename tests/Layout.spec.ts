@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '../fixtures';
 import { LayoutName, PlaywrightDevPage, pixel } from '../utilities';
 
 test.describe.configure({ mode: 'default' });
@@ -399,6 +399,9 @@ test.describe('Layout', () => {
         await save.click();
         const row = table.getByRole('row').filter({ hasText: 'Layout E2E' });
         await expect(row).toBeVisible();
+        // The row appears before saveLayout finishes and clears the input,
+        // so wait for the clear before typing the name again.
+        await expect(name).toHaveValue('');
         await name.fill('Layout E2E');
         await save.click();
         await expect(

@@ -1,9 +1,4 @@
-import {
-    expect,
-    type Locator,
-    type Page,
-    type TestInfo,
-} from '@playwright/test';
+import { expect, type Locator, type Page, type TestInfo } from '../../fixtures';
 import {
     fixtureBrowserPath,
     fixtureFolder,

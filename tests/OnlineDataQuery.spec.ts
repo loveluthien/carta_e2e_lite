@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../fixtures';
 import {
     fixtureBrowserPath,
     getFrames,
@@ -761,3 +761,70 @@ for (const mode of ['object', 'center'] as const) {
         });
     });
 }
+
+test('SIMBAD Resolve of an object outside the image projection keeps the center and says so', async ({
+    page,
+}) => {
+    const carta = new PlaywrightDevPage(page);
+    await carta.goto();
+
+    const fileBrowser = page.getByTestId('file-browser-dialog');
+    await fileBrowser.locator('.edit-path-button').click();
+    const directory = fileBrowser.getByPlaceholder(
+        'Input directory path with respect to the top level folder',
+    );
+    await directory.fill(
+        process.env.CATALOG_IMAGE_DIRECTORY ?? `${fixtureBrowserPath}/catalogs`,
+    );
+    await directory.press('Enter');
+    await carta.loadImage('catalog-image.fits');
+
+    // The image is a SIN projection centered at (180°, −30°), so (0°, +30°) is on the far side of the sky.
+    // Its pixel position cannot be computed.
+    let lookups = 0;
+    await page.route('**/sim-tap/sync?**', async (route) => {
+        lookups++;
+        const query = new URL(route.request().url()).searchParams.get('query');
+        expect(query).toContain("WHERE id = 'Far side'");
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'access-control-allow-origin': '*' },
+            body: JSON.stringify({
+                metadata: [
+                    { name: 'main_id', datatype: 'CHAR' },
+                    { name: 'ra', datatype: 'DOUBLE', unit: 'deg' },
+                    { name: 'dec', datatype: 'DOUBLE', unit: 'deg' },
+                ],
+                data: [['Far side', 0, 30]],
+            }),
+        });
+    });
+
+    await carta.selectMenuItem('View', 'Online Data Query');
+    const dialog = page.getByRole('dialog', { name: 'Online Data Query' });
+    const centerX = dialog.getByTestId('catalog-query-center-x-input');
+    const centerY = dialog.getByTestId('catalog-query-center-y-input');
+    const info = dialog.getByTestId('catalog-query-info');
+    const center = [await centerX.inputValue(), await centerY.inputValue()];
+    expect(center[0]).not.toBe('');
+
+    await dialog
+        .getByTestId('catalog-query-object-name-input')
+        .fill('Far side');
+    await dialog.getByTestId('catalog-query-resolve-button').click();
+
+    await expect(info).toHaveText(
+        'Far side is outside the image projection. The center coordinates are not changed.',
+    );
+    expect(lookups).toBe(1);
+    await expect(centerX).toHaveValue(center[0]);
+    await expect(centerY).toHaveValue(center[1]);
+
+    // Setting the center in another way clears the object name, so the lookup result no longer applies
+    await dialog.getByTestId('catalog-query-set-to-viewer-button').click();
+    await expect(
+        dialog.getByTestId('catalog-query-object-name-input'),
+    ).toHaveValue('');
+    await expect(info).toHaveText('');
+});
