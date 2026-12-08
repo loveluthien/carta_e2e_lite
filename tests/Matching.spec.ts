@@ -824,8 +824,8 @@ test.describe('Spatial Matching', () => {
         await activateRow(page, 0);
         await page.evaluate(() => {
             const store = (window as any).app.catalogStore;
-            store.activeCatalogFiles.forEach((id: number) =>
-                (window as any).app.removeCatalog(id),
+            [...store.activeCatalogFiles].forEach((id: number) =>
+                store.close(id),
             );
         });
         await expect.poll(() => totalInk(page, '#catalog-canvas')).toBe(0);
@@ -1017,14 +1017,17 @@ test.describe('Spatial Matching', () => {
             });
             const lo = Math.min(...want.map((w) => w.pi));
             const hi = Math.max(...want.map((w) => w.pi));
-            for (const [i, b] of blocks.entries())
-                await expectVector(
-                    page,
-                    b,
-                    -want[i].pa,
-                    (10 + ((want[i].pi - lo) / (hi - lo)) * 50) * ratio,
-                    `channel ${z} ${b.x},${b.y}`,
-                );
+            // The canvas can draw the new channel a moment after the tiles arrive.
+            await expect(async () => {
+                for (const [i, b] of blocks.entries())
+                    await expectVector(
+                        page,
+                        b,
+                        -want[i].pa,
+                        (10 + ((want[i].pi - lo) / (hi - lo)) * 50) * ratio,
+                        `channel ${z} ${b.x},${b.y}`,
+                    );
+            }).toPass({ timeout: 5000 });
         };
         await applyVectors(page, {
             angle: 'Computed PA',

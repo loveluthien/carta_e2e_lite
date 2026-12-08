@@ -638,15 +638,16 @@ test.describe('Popout Viewer', () => {
         await popup.mouse.down();
         await popup.mouse.move(to.x, to.y, { steps: 5 });
         await popup.mouse.up();
+        // Wait until the backend gives the new region its ID.
         await expect
             .poll(() =>
-                page.evaluate(
-                    () =>
-                        (window as any).app.activeFrame.regionSet.regions
-                            .length,
-                ),
+                page.evaluate(() => {
+                    const regions = (window as any).app.activeFrame.regionSet
+                        .regions;
+                    return regions.length === 2 && regions[1].regionId > 0;
+                }),
             )
-            .toBe(2);
+            .toBe(true);
         const region = await page.evaluate(() => {
             const r = (window as any).app.activeFrame.regionSet.regions[1];
             return {

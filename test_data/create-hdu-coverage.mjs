@@ -70,7 +70,7 @@ const output = Buffer.concat([
     hdu(false, 'coverage', coverage),
 ]);
 writeFileSync(
-    fileURLToPath(new URL('multi-hdu-coverage.fits', import.meta.url)),
+    fileURLToPath(new URL('hdu-coverage.fits', import.meta.url)),
     output,
 );
-console.log(`multi-hdu-coverage.fits: ${output.length} bytes`);
+console.log(`hdu-coverage.fits: ${output.length} bytes`);
