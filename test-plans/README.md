@@ -1,6 +1,6 @@
 # CARTA E2E test plans
 
-This directory maps every currently collected Playwright test to its action and expected result. The collector reports **353 cases in 32 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
+This directory maps every currently collected Playwright test to its action and expected result. The collector reports **356 cases in 32 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
 
 ## Shared execution plan
 
@@ -66,7 +66,7 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [Regions](./Regions.md)                       |     9 | All regions and annotations, group styling, CRTF/DS9 files, matching, Region List and profiler interactions.                                                                                    |
 | [RegionsAndCatalogs](./RegionsAndCatalogs.md) |     7 | Exported CRTF/ds9 file text in world and pixel coordinates, multi-region editing, FITS catalogs, catalog columns and marker sizes, TXT exports.                                                 |
 | [Snippets](./Snippets.md)                     |     6 | Code Snippets workflows that create or modify image products.                                                                                                                                   |
-| [Statistics](./Statistics.md)                 |     6 | Statistics for regions across images and Stokes planes, computed polarization components, recomputation and optional extra quantities.                                                          |
+| [Statistics](./Statistics.md)                 |     9 | Statistics for regions across images and Stokes planes, computed polarization components, recomputation and optional extra quantities.                                                          |
 | [Stokes](./Stokes.md)                         |    13 | Stokes cube assembly and analysis widget controls.                                                                                                                                              |
 | [VectorOverlay](./VectorOverlay.md)           |     2 | Vector configuration, rendering, invalid sources and clearing.                                                                                                                                  |
 | [ViewerWorkspace](./ViewerWorkspace.md)       |     8 | Offset grids, popout viewer, channel-map beams, workspace restore with regions/HDU/matching/contours and with blending.                                                                         |

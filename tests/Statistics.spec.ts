@@ -415,6 +415,8 @@ function extraStatistics(values: number[]) {
 }
 
 const EXTRA_NAMES = ['Median', 'Q1', 'Q3', 'Quartile (Q3-Q1)', 'MedAbsDevMed'];
+// CARTA.StatsType of EXTRA_NAMES: Median, Q1, Q3, Quartile, MedAbsDevMed.
+const ALL_EXTRA_TYPES = [19, 22, 23, 21, 20];
 const BASIC_NAMES = [
     'NumPixels',
     'Sum',
@@ -470,6 +472,102 @@ async function storedStatistics(page: Page) {
     );
 }
 
+// Within 1e-6 relative, or 1e-9 absolute for zero: the backend computes in
+// float32 and prints 13 significant digits.
+function isClose(actual: number, expected: number) {
+    return (
+        Math.abs(actual - expected) <= Math.max(1e-9, Math.abs(expected) * 1e-6)
+    );
+}
+
+async function expectExtraStatistics(
+    table: Locator,
+    expected: Record<string, number>,
+    unit: string,
+) {
+    for (const [name, value] of Object.entries(expected)) {
+        await expect
+            .poll(
+                async () => {
+                    const text = (
+                        await extraValue(table, name).innerText()
+                    ).trim();
+                    return (
+                        text.endsWith(` ${unit}`) &&
+                        isClose(Number.parseFloat(text), value)
+                    );
+                },
+                { message: `${name} is ${value} ${unit}` },
+            )
+            .toBe(true);
+    }
+}
+
+async function selectAllExtraStatistics(page: Page) {
+    const dialog = await openStatisticsPreferences(page);
+    await toggle(dialog.getByRole('tabpanel'), 'Select all');
+    await expect.poll(() => storedStatistics(page)).toEqual(ALL_EXTRA_TYPES);
+    await closePreferences(page);
+}
+
+async function focusRegion(page: Page, regionId: number) {
+    await page.evaluate((regionId) => {
+        const frame = (window as any).app.activeFrame;
+        frame.regionSet.setFocusedRegion(
+            frame.regionSet.regions.find(
+                (region: any) => region.regionId === regionId,
+            ),
+        );
+    }, regionId);
+}
+
+const spectralPlot = (page: Page) =>
+    page.evaluate(() => {
+        const plotData = (
+            window as any
+        ).app.widgetsStore.spectralProfileWidgets.get(
+            'spectral-profiler-0',
+        ).plotData;
+        return {
+            curves: plotData?.data?.map((curve: any[]) =>
+                curve.map((point: any) => point.y),
+            ) as number[][] | undefined,
+            colors: plotData?.colors as (string | undefined)[] | undefined,
+        };
+    });
+
+// The plotted curves, in any order, equal the expected ones.
+async function expectCurves(page: Page, expected: number[][]) {
+    await expect
+        .poll(async () => {
+            const curves = (await spectralPlot(page)).curves ?? [];
+            const unmatched = [...curves];
+            for (const want of expected) {
+                const index = unmatched.findIndex(
+                    (curve) =>
+                        curve.length === want.length &&
+                        curve.every((y, i) => isClose(y, want[i])),
+                );
+                if (index < 0) return false;
+                unmatched.splice(index, 1);
+            }
+            return unmatched.length === 0;
+        })
+        .toBe(true);
+}
+
+async function chooseProfileItem(
+    page: Page,
+    dropdown: Locator,
+    names: string[],
+) {
+    await dropdown.click();
+    for (const name of names)
+        await page.getByRole('menuitem', { name, exact: true }).click();
+    await page.keyboard.press('Escape');
+    await page.mouse.move(0, 0);
+}
+
 test.describe('Extra statistics quantities', () => {
     test.setTimeout(60_000);
 
@@ -517,9 +615,8 @@ test.describe('Extra statistics quantities', () => {
             await expect(selectAll).toBeChecked();
             await expect(selectAll).toHaveJSProperty('indeterminate', false);
             await expect.poll(names).toEqual([...BASIC_NAMES, ...EXTRA_NAMES]);
-            expect(await storedStatistics(page)).toEqual(
-                expect.arrayContaining([19, 20, 21, 22, 23]),
-            );
+            // Only the extra quantities are saved, as CARTA.StatsType values.
+            expect(await storedStatistics(page)).toEqual(ALL_EXTRA_TYPES);
 
             const expected = extraStatistics(cubeSamples(0));
             for (const [name, value] of Object.entries(expected)) {
@@ -734,6 +831,214 @@ test.describe('Extra statistics quantities', () => {
             await closePreferences(page);
             await expect(statistic).toHaveText('Mean');
             await expectSeries([mean]);
+        } finally {
+            await carta.resetAllPreferences();
+        }
+    });
+    test('The extra statistics selection survives a reload', async ({
+        page,
+    }) => {
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.resetAllPreferences();
+        try {
+            let dialog = await openStatisticsPreferences(page);
+            await toggle(dialog.getByRole('tabpanel'), 'MedAbsDevMed');
+            await toggle(dialog.getByRole('tabpanel'), 'Q1');
+            // Saved in a fixed order, whatever the order of the clicks.
+            await expect.poll(() => storedStatistics(page)).toEqual([22, 20]);
+            await closePreferences(page);
+
+            // Reload: goto() answers only the first preferences request, so
+            // the selection now comes back from the backend.
+            await page.reload();
+            await page.waitForFunction(
+                () => (window as any).app?.preferenceStore?.isPreferenceReady,
+            );
+            expect(await storedStatistics(page)).toEqual([22, 20]);
+            dialog = await openStatisticsPreferences(page);
+            const tabPanel = dialog.getByRole('tabpanel');
+            for (const name of EXTRA_NAMES) {
+                const checkbox = tabPanel.getByRole('checkbox', {
+                    name,
+                    exact: true,
+                });
+                if (name === 'Q1' || name === 'MedAbsDevMed')
+                    await expect(checkbox).toBeChecked();
+                else await expect(checkbox).not.toBeChecked();
+            }
+            await expect(
+                tabPanel.getByRole('checkbox', {
+                    name: 'Select all',
+                    exact: true,
+                }),
+            ).toHaveJSProperty('indeterminate', true);
+            await closePreferences(page);
+
+            await carta.loadImage('cube.fits');
+            await createFullImageRegion(page, 'cube.fits');
+            await carta.selectMenuItem('Widgets', 'Statistics Widget');
+            const widget = page.getByTestId('stats-0-content');
+            const table = widget.getByTestId('statistics-table');
+            await widget.getByTestId('region-dropdown').selectOption('1');
+            await expect
+                .poll(() =>
+                    table.locator('tbody tr td:first-child').allInnerTexts(),
+                )
+                .toEqual([...BASIC_NAMES, 'Q1', 'MedAbsDevMed']);
+        } finally {
+            await carta.resetAllPreferences();
+        }
+    });
+
+    test('Spectral Profiler plots Q1, Q3 and MedAbsDevMed, and the Mean fallback keeps the primary color', async ({
+        page,
+    }) => {
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.resetAllPreferences();
+        try {
+            await carta.loadImage('cube.fits');
+            await createFullImageRegion(page, 'cube.fits');
+            await focusRegion(page, 1);
+            await selectAllExtraStatistics(page);
+            await page.locator('#SpectralProfilerButton').click();
+            const profiler = page.getByTestId('spectral-profiler-0-content');
+            const statistic = profiler.getByTestId(
+                'spectral-profiler-statistic-dropdown',
+            );
+            const channels = [0, 1, 2, 3, 4];
+            const spectrum = (name: string) =>
+                channels.map(
+                    (channel) =>
+                        (extraStatistics(cubeSamples(channel)) as any)[name],
+                );
+            const mean = channels.map((channel) => {
+                const values = cubeSamples(channel);
+                return values.reduce((a, b) => a + b, 0) / values.length;
+            });
+            await expectCurves(page, [mean]);
+
+            // Entering the statistic mode gives Mean the primary color.
+            const statisticMode = profiler.getByRole('checkbox', {
+                name: 'Statistic',
+                exact: true,
+            });
+            await statisticMode.locator('..').click();
+            await expect(statisticMode).toBeChecked();
+            await expect
+                .poll(async () => (await spectralPlot(page)).colors?.length)
+                .toBe(1);
+            const primaryColor = (await spectralPlot(page)).colors![0];
+            expect(primaryColor).toBeTruthy();
+
+            // Add Q1, Q3 and MedAbsDevMed, then drop Mean.
+            await chooseProfileItem(page, statistic, [
+                'Q1',
+                'Q3',
+                'MedAbsDevMed',
+                'Mean',
+            ]);
+            await expect(statistic).toContainText('Q1,Q3,MedAbsDevMed');
+            await expectCurves(page, [
+                spectrum('Q1'),
+                spectrum('Q3'),
+                spectrum('MedAbsDevMed'),
+            ]);
+            // The three quantities differ on every channel of this fixture.
+            for (const [a, b] of [
+                ['Q1', 'Q3'],
+                ['Q1', 'MedAbsDevMed'],
+                ['Q3', 'MedAbsDevMed'],
+            ])
+                expect(
+                    spectrum(a).every((value, i) => value !== spectrum(b)[i]),
+                ).toBe(true);
+            const colors = (await spectralPlot(page)).colors ?? [];
+            expect(new Set(colors).size).toBe(3);
+
+            // Turning every extra quantity off leaves Mean, in the primary
+            // color, as when the statistic mode was entered.
+            const dialog = await openStatisticsPreferences(page);
+            await dialog
+                .getByRole('button', { name: 'Restore defaults' })
+                .click();
+            await closePreferences(page);
+            await expect(statistic).toHaveText('Mean');
+            await expectCurves(page, [mean]);
+            expect((await spectralPlot(page)).colors).toEqual([primaryColor]);
+        } finally {
+            await carta.resetAllPreferences();
+        }
+    });
+
+    test('Extra quantities follow the Stokes and computed polarization components', async ({
+        page,
+    }) => {
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.resetAllPreferences();
+        try {
+            await carta.loadImage('iquv.fits');
+            await createFullImageRegion(page, 'iquv.fits');
+            await selectAllExtraStatistics(page);
+            const samples = (component: string, channel: number) =>
+                component === 'Stokes Q'
+                    ? cubeSamples(channel).map((value) => 2 * value)
+                    : computedSamples(component, channel).values;
+
+            // Statistics widget, channel 0. PFtotal is the same on every
+            // pixel, so its spread quantities are 0.
+            await carta.selectMenuItem('Widgets', 'Statistics Widget');
+            const widget = page.getByTestId('stats-0-content');
+            const table = widget.getByTestId('statistics-table');
+            await widget.getByTestId('region-dropdown').selectOption('1');
+            const stokes = widget.getByTestId('polarization-dropdown');
+            for (const [component, unit] of [
+                ['Stokes Q', 'K'],
+                ['Ptotal', 'K'],
+                ['Plinear', 'K'],
+                ['PFtotal', '%'],
+            ] as const) {
+                await stokes.selectOption({ label: component });
+                await expectExtraStatistics(
+                    table,
+                    extraStatistics(samples(component, 0)),
+                    unit,
+                );
+            }
+
+            // Spectral Profiler: Median and MedAbsDevMed of Ptotal per channel.
+            await focusRegion(page, 1);
+            await page.locator('#SpectralProfilerButton').click();
+            const profiler = page.getByTestId('spectral-profiler-0-content');
+            await chooseProfileItem(
+                page,
+                profiler.getByTestId('spectral-profiler-polarization-dropdown'),
+                ['Ptotal'],
+            );
+            const statisticMode = profiler.getByRole('checkbox', {
+                name: 'Statistic',
+                exact: true,
+            });
+            await statisticMode.locator('..').click();
+            await expect(statisticMode).toBeChecked();
+            await chooseProfileItem(
+                page,
+                profiler.getByTestId('spectral-profiler-statistic-dropdown'),
+                ['Median', 'MedAbsDevMed', 'Mean'],
+            );
+            const spectrum = (name: string) =>
+                [0, 1, 2, 3, 4].map(
+                    (channel) =>
+                        (extraStatistics(samples('Ptotal', channel)) as any)[
+                            name
+                        ],
+                );
+            await expectCurves(page, [
+                spectrum('Median'),
+                spectrum('MedAbsDevMed'),
+            ]);
         } finally {
             await carta.resetAllPreferences();
         }
