@@ -1,4 +1,4 @@
-import { chromium, request } from '@playwright/test';
+import { chromium, request, type Browser } from '@playwright/test';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -49,8 +49,10 @@ async function signInToController() {
                     `Controller did not start a backend: HTTP ${start.status()}`,
                 );
         }
-        // The file holds the session cookie: only this user may read it.
+        // The file holds the session cookie: only this user may read it. The
+        // mode applies only to a new file, so remove an old one first.
         mkdirSync(path.dirname(controllerStatePath), { recursive: true });
+        rmSync(controllerStatePath, { force: true });
         writeFileSync(
             controllerStatePath,
             JSON.stringify(await api.storageState()),
@@ -70,6 +72,15 @@ async function signInToController() {
  */
 async function keepBackendRunning() {
     const browser = await chromium.launch();
+    try {
+        return await connectKeeper(browser);
+    } catch (error) {
+        await browser.close();
+        throw error;
+    }
+}
+
+async function connectKeeper(browser: Browser) {
     const context = await browser.newContext({
         baseURL: externalBackendUrl,
         ignoreHTTPSErrors,
@@ -86,20 +97,31 @@ async function keepBackendRunning() {
                 };
                 let stopped = false;
                 let socket: WebSocket | undefined;
+                let lastFailure = 'no attempt finished';
                 keeper.stopKeeper = () => {
                     stopped = true;
                     socket?.close();
                 };
-                const giveUp = setTimeout(
-                    () => reject(new Error('Could not connect to the backend')),
-                    60_000,
-                );
+                const giveUp = setTimeout(() => {
+                    stopped = true;
+                    socket?.close();
+                    reject(
+                        new Error(
+                            `Could not connect to the backend: ${lastFailure}`,
+                        ),
+                    );
+                }, 60_000);
                 const open = async () => {
                     if (stopped) return;
                     try {
                         const response = await fetch('/api/auth/refresh', {
                             method: 'POST',
                         });
+                        if (!response.ok) {
+                            lastFailure = `token refresh failed: HTTP ${response.status}`;
+                            setTimeout(open, 1000);
+                            return;
+                        }
                         const { access_token } = await response.json();
                         socket = new WebSocket(
                             `${location.origin.replace(/^http/, 'ws')}/?token=${encodeURIComponent(access_token)}`,
@@ -108,8 +130,12 @@ async function keepBackendRunning() {
                             clearTimeout(giveUp);
                             resolve();
                         };
-                        socket.onclose = () => setTimeout(open, 1000);
-                    } catch {
+                        socket.onclose = (event) => {
+                            lastFailure = `WebSocket closed with code ${event.code}`;
+                            setTimeout(open, 1000);
+                        };
+                    } catch (error) {
+                        lastFailure = String(error);
                         setTimeout(open, 1000);
                     }
                 };
@@ -133,7 +159,13 @@ export default async function globalSetup() {
     await rm(backendLogDirectory, { recursive: true, force: true });
     if (!controllerUsername) return;
     await signInToController();
-    const stopKeeper = await keepBackendRunning();
+    let stopKeeper: () => Promise<void>;
+    try {
+        stopKeeper = await keepBackendRunning();
+    } catch (error) {
+        rmSync(controllerStatePath, { force: true });
+        throw error;
+    }
     // Playwright calls the returned function as the global teardown.
     return async () => {
         await stopKeeper();

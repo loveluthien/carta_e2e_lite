@@ -46,13 +46,13 @@ The tests can also run against a [carta-controller](https://github.com/CARTAvis/
 
 The controller's root folder must hold a copy of this repository's `test_data` folder, named `test_data`.
 
-Global setup signs in once, starts the user's backend if it is not running, and saves the session cookie in `playwright/.auth/controller.json`, which git ignores. It also keeps one connection to the backend open until the run ends, so that a backend with an exit timeout does not stop between tests. All workers share that one backend. If the backend crashes, the pages that reconnect at the same time can make the controller start more than one; the tests after that can fail.
+Global setup signs in once, starts the user's backend if it is not running, and saves the session cookie in `playwright/.auth/controller.json`, which git ignores. It also keeps one connection to the backend open until the run ends, so that a backend with an exit timeout does not stop between tests. All workers share that one backend. Run only one controller run in a checkout at a time: the run removes the cookie file when it ends. If the backend crashes, the pages that reconnect at the same time can make the controller start more than one; the tests after that can fail.
 
 Use a test user of its own. Preferences, layouts, workspaces and snippets are saved for the user on the controller: they stay after the run, and tests in parallel workers can change them at the same time.
 
 With a remote backend:
 
-- Tests that save region files save them in `CARTA_SCRATCH_FOLDER`, under new names each run, and check them by importing them back. Nothing empties the folder: clear it from time to time. Without `CARTA_SCRATCH_FOLDER`, these tests are skipped.
+- Tests that save files save them in `CARTA_SCRATCH_FOLDER`, under new names each run, and check them by opening or importing them back. Nothing empties the folder: clear it from time to time. Without `CARTA_SCRATCH_FOLDER`, these tests are skipped.
 - Tests that create files on this machine, or that read the text of exported files, are skipped.
 
 Traces and HTML reports of failed tests hold the controller's cookie and token. Do not share them outside your team.

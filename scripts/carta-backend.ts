@@ -43,6 +43,10 @@ if (controllerUsername && (!externalBackendUrl || !controllerPasswordFile)) {
 const remoteSetting = process.env.CARTA_BACKEND_REMOTE || undefined;
 if (remoteSetting !== undefined && !['0', '1'].includes(remoteSetting))
     throw new Error('Set CARTA_BACKEND_REMOTE to 1 or 0');
+if (remoteSetting === '1' && !externalBackendUrl)
+    throw new Error(
+        'CARTA_BACKEND_REMOTE=1 needs CARTA_BACKEND_URL: the backends the tests start run on this machine',
+    );
 const backendIsRemote =
     remoteSetting !== undefined
         ? remoteSetting === '1'
