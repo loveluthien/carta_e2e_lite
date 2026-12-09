@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../fixtures';
+import { expect, test, type Locator, type Page } from '../fixtures';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -17,6 +17,19 @@ const skipWithoutScratch = () =>
         backendIsRemote && !scratchBrowserPath,
         'Set CARTA_SCRATCH_FOLDER to save region files with a remote backend',
     );
+
+// The scratch folder keeps the files of earlier runs: filter the list to the
+// new file, so that the row is shown however long the list is.
+async function clickRegionFile(browser: Locator, fileName: string) {
+    if (backendIsRemote) {
+        const filter = browser.getByPlaceholder(
+            'Filter by filename with fuzzy search',
+        );
+        await filter.fill(fileName);
+        await filter.press('Enter');
+    }
+    await browser.getByText(fileName, { exact: true }).click();
+}
 
 async function regionRgbCount(page: Page, rgb: [number, number, number]) {
     return page.evaluate((rgb) => {
@@ -688,9 +701,7 @@ test.describe('Regions', () => {
                 await browser.locator('.edit-path-button').click();
                 await directory.fill(regionDirectory);
                 await directory.press('Enter');
-                await browser
-                    .getByText(format.fileName, { exact: true })
-                    .click();
+                await clickRegionFile(browser, format.fileName);
                 await expect(
                     browser.getByRole('button', { name: 'Load region' }),
                 ).toBeEnabled();
@@ -720,6 +731,7 @@ test.describe('Regions', () => {
                                             y: rounded(region.size.y),
                                         },
                                         color: region.color,
+                                        name: region.nameString,
                                     };
                                 });
                         }),
@@ -730,6 +742,7 @@ test.describe('Regions', () => {
                             center: originalGeometry.center,
                             size: originalGeometry.size,
                             color: '#2EE6D6',
+                            name: 'Round Trip ROI',
                         },
                     ]);
                 await expect(row).toContainText('Rectangle');
@@ -1272,7 +1285,7 @@ test.describe('Regions', () => {
                 await browser.locator('.edit-path-button').click();
                 await directory.fill(regionFileFolder!);
                 await directory.press('Enter');
-                await browser.getByText(file.name, { exact: true }).click();
+                await clickRegionFile(browser, file.name);
                 await browser
                     .getByRole('button', { name: 'Load region', exact: true })
                     .click();

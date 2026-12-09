@@ -473,7 +473,7 @@ test.describe('Several Selected Regions', () => {
         );
         page.setDefaultTimeout(10_000);
         // A remote backend exports into the scratch folder, which this machine
-        // cannot read: there only the closed dialog checks the export.
+        // cannot read: there the test imports the file back at the end.
         const fileName = backendIsRemote
             ? `cat-export-selected-${randomUUID()}.crtf`
             : 'cat-export-selected.crtf';
@@ -663,6 +663,51 @@ test.describe('Several Selected Regions', () => {
             // Rows are numbered by position: the ellipse is now the only one.
             await expect(row(1)).toContainText('Ellipse');
             await expect(row(2)).toHaveCount(0);
+
+            if (backendIsRemote) {
+                // Only the two selected regions come back, where and as they
+                // were when they were exported.
+                await carta.selectMenuItem('File', 'Import Regions');
+                const browser = fileBrowser(page);
+                await browser.locator('.edit-path-button').click();
+                const directory = browser.getByPlaceholder(
+                    'Input directory path with respect to the top level folder',
+                );
+                await directory.fill(scratchBrowserPath!);
+                await directory.press('Enter');
+                const filter = browser.getByPlaceholder(
+                    'Filter by filename with fuzzy search',
+                );
+                await filter.fill(fileName);
+                await filter.press('Enter');
+                await browser.getByText(fileName, { exact: true }).click();
+                await browser
+                    .getByRole('button', { name: 'Load region', exact: true })
+                    .click();
+                await expect(browser).toBeHidden();
+                await expect
+                    .poll(() =>
+                        page.evaluate(() =>
+                            (window as any).app.activeFrame.regionSet.regions
+                                .filter((r: any) => r.regionId > 0)
+                                .map((r: any) => ({
+                                    type: r.regionType,
+                                    points: r.controlPoints.map((p: any) => [
+                                        p.x,
+                                        p.y,
+                                    ]),
+                                    name: r.name,
+                                })),
+                        ),
+                    )
+                    .toEqual(
+                        [regions[1], regions[0], regions[2]].map((r) => ({
+                            type: r.type,
+                            points: r.points,
+                            name: r.name ?? '',
+                        })),
+                    );
+            }
         } finally {
             rmSync(exportPath(fileName), { force: true });
         }
