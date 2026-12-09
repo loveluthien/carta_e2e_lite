@@ -376,9 +376,13 @@ export async function pixel(page: Page, x: number, y: number, direct = false) {
         .poll(() =>
             page.evaluate(
                 ({ x, y }) => {
-                    const c = (window as any).app.activeFrame.cursorValue;
+                    const frame = (window as any).app.activeFrame;
+                    const c = frame.cursorValue;
+                    // A value of the previous channel can stay at the same
+                    // position until the backend sends the new one.
                     return (
                         c &&
+                        c.channel === frame.channel &&
                         Math.round(c.position.x) === x &&
                         Math.round(c.position.y) === y
                     );
