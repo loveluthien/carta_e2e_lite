@@ -145,15 +145,21 @@ export async function load(
             'File',
             append ? 'Append Image' : 'Open Image',
         );
-    await dialog.locator('.edit-path-button').click();
     const directory = dialog.getByPlaceholder(
         'Input directory path with respect to the top level folder',
     );
+    // The edit button toggles the path field, and the field stays open when
+    // the dialog closes, so open it only when it is closed.
+    await expect(dialog).toBeVisible();
+    if (!(await directory.isVisible()))
+        await dialog.locator('.edit-path-button').click();
     await directory.fill(
         (folder === fixtureFolder && process.env.MOMENT_FIXTURE_DIRECTORY) ||
             `/${path.relative(cartaTopLevelFolder, folder).split(path.sep).join('/')}`,
     );
     await directory.press('Enter');
+    // Enter submits the path and closes the field.
+    await expect(directory).toBeHidden();
     await carta.loadImage(name, append);
     await expect
         .poll(() =>
@@ -1074,10 +1080,17 @@ export class PlaywrightDevPage {
             Array.from(
                 (window as any).app.preferenceStore.preferences.keys(),
             ).filter(
+                // Keep the telemetry consent keys. Clearing them opens the
+                // telemetry dialog until setTestTelemetryPreferences sets them
+                // again. When that dialog closes, Blueprint returns focus to the
+                // dialog that was active before it, such as the file browser,
+                // and a key press there misses its input.
                 (key) =>
                     key !== '$schema' &&
                     key !== 'version' &&
-                    key !== 'telemetryUuid',
+                    key !== 'telemetryUuid' &&
+                    key !== 'telemetryConsentShown' &&
+                    key !== 'telemetryMode',
             ),
         );
         if (keys.length) {
