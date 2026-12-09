@@ -559,6 +559,15 @@ export async function checkMap(
     }
 }
 
+/**
+ * Matches the page's WebSocket to the backend at baseURL, or to the
+ * controller in front of it.
+ */
+export function backendSocket(baseURL: string) {
+    const host = new URL(baseURL).host;
+    return (url: URL) => url.host === host;
+}
+
 export async function fault(
     page: Page,
     mode: 'reject' | 'cancel' | 'disconnect' | 'load',
@@ -568,8 +577,7 @@ export async function fault(
     let pending: Buffer | undefined;
     let intercepted = 0,
         cancelled = 0;
-    const cartaPort = new URL(baseURL).port;
-    await page.routeWebSocket(new RegExp(`localhost:${cartaPort}/`), (ws) => {
+    await page.routeWebSocket(backendSocket(baseURL), (ws) => {
         const server = ws.connectToServer();
         ws.onMessage((message) => {
             const bytes = Buffer.isBuffer(message)

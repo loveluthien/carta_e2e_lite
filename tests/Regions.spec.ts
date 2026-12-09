@@ -1,7 +1,22 @@
 import { expect, test, type Page } from '../fixtures';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { backendIsRemote, scratchBrowserPath } from '../scripts/carta-backend';
 import { fixtureBrowserPath, PlaywrightDevPage } from '../utilities';
+
+// A remote backend cannot write into the fixture folder, and this machine
+// cannot read what it writes: there the region files go to the scratch folder,
+// under names of their own, and only importing them back checks them.
+const regionFileFolder = backendIsRemote
+    ? scratchBrowserPath
+    : fixtureBrowserPath;
+const regionFileSuffix = () => (backendIsRemote ? `-${randomUUID()}` : '');
+const skipWithoutScratch = () =>
+    test.skip(
+        backendIsRemote && !scratchBrowserPath,
+        'Set CARTA_SCRATCH_FOLDER to save region files with a remote backend',
+    );
 
 async function regionRgbCount(page: Page, rgb: [number, number, number]) {
     return page.evaluate((rgb) => {
@@ -537,10 +552,12 @@ test.describe('Regions', () => {
     test('Saves regions to a file and loads them back into the image', async ({
         page,
     }) => {
+        skipWithoutScratch();
         const carta = new PlaywrightDevPage(page);
+        const suffix = regionFileSuffix();
         const formats = [
             {
-                fileName: 'regions-roundtrip-e2e.crtf',
+                fileName: `regions-roundtrip-e2e${suffix}.crtf`,
                 filePath: path.resolve(
                     __dirname,
                     '../test_data/regions-roundtrip-e2e.crtf',
@@ -548,7 +565,7 @@ test.describe('Regions', () => {
                 snapshot: 'region-load-save-crtf-viewer.png',
             },
             {
-                fileName: 'regions-roundtrip-e2e.reg',
+                fileName: `regions-roundtrip-e2e${suffix}.reg`,
                 filePath: path.resolve(
                     __dirname,
                     '../test_data/regions-roundtrip-e2e.reg',
@@ -557,7 +574,7 @@ test.describe('Regions', () => {
                 ds9: true,
             },
         ];
-        const regionDirectory = fixtureBrowserPath;
+        const regionDirectory = regionFileFolder!;
         for (const format of formats) rmSync(format.filePath, { force: true });
 
         try {
@@ -639,10 +656,14 @@ test.describe('Regions', () => {
                     .getByRole('button', { name: 'Export regions' })
                     .click();
                 await expect(browser).toBeHidden();
-                await expect.poll(() => existsSync(format.filePath)).toBe(true);
-                expect(readFileSync(format.filePath, 'utf8')).toContain(
-                    'Round Trip ROI',
-                );
+                if (!backendIsRemote) {
+                    await expect
+                        .poll(() => existsSync(format.filePath))
+                        .toBe(true);
+                    expect(readFileSync(format.filePath, 'utf8')).toContain(
+                        'Round Trip ROI',
+                    );
+                }
             }
 
             await row.dblclick();
@@ -1153,16 +1174,18 @@ test.describe('Regions', () => {
     test('Saves and reloads all annotation types through CRTF and DS9 dialogs', async ({
         page,
     }) => {
+        skipWithoutScratch();
         test.setTimeout(90_000);
         page.setDefaultTimeout(10_000);
         const carta = new PlaywrightDevPage(page);
+        const suffix = regionFileSuffix();
         const formats = [
             { type: 'CRTF', extension: 'crtf' },
             { type: 'DS9', extension: 'reg' },
         ];
         const files = formats.map((format) => ({
             ...format,
-            name: `annotations-roundtrip-e2e.${format.extension}`,
+            name: `annotations-roundtrip-e2e${suffix}.${format.extension}`,
             path: path.resolve(
                 __dirname,
                 `../test_data/annotations-roundtrip-e2e.${format.extension}`,
@@ -1185,7 +1208,7 @@ test.describe('Regions', () => {
             for (const file of files) {
                 await carta.selectMenuItem('File', 'Export Regions');
                 await browser.locator('.edit-path-button').click();
-                await directory.fill(fixtureBrowserPath);
+                await directory.fill(regionFileFolder!);
                 await directory.press('Enter');
                 await browser
                     .getByTestId('export-region-file-type-dropdown')
@@ -1218,7 +1241,8 @@ test.describe('Regions', () => {
                 ).toBeVisible();
                 await exportButton.click();
                 await expect(browser).toBeHidden();
-                await expect.poll(() => existsSync(file.path)).toBe(true);
+                if (!backendIsRemote)
+                    await expect.poll(() => existsSync(file.path)).toBe(true);
             }
             await page.getByTestId('region-list-0-header-title').click();
             const deleteAll = async () => {
@@ -1246,7 +1270,7 @@ test.describe('Regions', () => {
             for (const file of files) {
                 await carta.selectMenuItem('File', 'Import Regions');
                 await browser.locator('.edit-path-button').click();
-                await directory.fill(fixtureBrowserPath);
+                await directory.fill(regionFileFolder!);
                 await directory.press('Enter');
                 await browser.getByText(file.name, { exact: true }).click();
                 await browser
