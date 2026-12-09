@@ -1212,7 +1212,7 @@ test.describe('Regions', () => {
                     .click();
                 await expect(selectAnnotations).toBeChecked();
                 await expect(
-                    browser.getByText('Selected 10 / 11 elements.', {
+                    browser.getByText('Selected 11 / 12 elements.', {
                         exact: true,
                     }),
                 ).toBeVisible();
@@ -1492,6 +1492,369 @@ test.describe('Regions', () => {
             maxDiffPixelRatio: 0.02,
         });
     });
+
+    test('Creates, edits, rotates, and exports/imports a cross annotation with open center gap', async ({
+        page,
+    }) => {
+        test.setTimeout(90_000);
+        page.setDefaultTimeout(10_000);
+        const carta = new PlaywrightDevPage(page);
+        const exportFiles = [
+            {
+                type: 'CRTF',
+                name: 'cross-annotation-e2e.crtf',
+                path: path.resolve(
+                    __dirname,
+                    '../test_data/cross-annotation-e2e.crtf',
+                ),
+            },
+            {
+                type: 'DS9',
+                name: 'cross-annotation-e2e.reg',
+                path: path.resolve(
+                    __dirname,
+                    '../test_data/cross-annotation-e2e.reg',
+                ),
+            },
+        ];
+
+        const rgbCountInCenterBox = async (
+            rgb: [number, number, number],
+            cssCenter: { x: number; y: number },
+            halfCssBox: number,
+        ) => {
+            return page.evaluate(
+                ({ rgb, cssCenter, halfCssBox }) => {
+                    let matches = 0;
+                    document
+                        .querySelectorAll('.region-stage canvas')
+                        .forEach((canvas) => {
+                            const el = canvas as HTMLCanvasElement;
+                            const ctx = el.getContext('2d');
+                            if (!ctx || !el.clientWidth || !el.clientHeight)
+                                return;
+                            const scaleX = el.width / el.clientWidth;
+                            const scaleY = el.height / el.clientHeight;
+                            const cx = Math.round(cssCenter.x * scaleX);
+                            const cy = Math.round(cssCenter.y * scaleY);
+                            const half = Math.max(
+                                1,
+                                Math.round(
+                                    halfCssBox * Math.min(scaleX, scaleY),
+                                ),
+                            );
+                            const x0 = Math.max(0, cx - half);
+                            const y0 = Math.max(0, cy - half);
+                            const w = Math.min(el.width - x0, half * 2);
+                            const h = Math.min(el.height - y0, half * 2);
+                            if (w <= 0 || h <= 0) return;
+                            const pixels = ctx.getImageData(x0, y0, w, h).data;
+                            for (let i = 0; i < pixels.length; i += 4) {
+                                if (
+                                    Math.abs(pixels[i] - rgb[0]) <= 15 &&
+                                    Math.abs(pixels[i + 1] - rgb[1]) <= 15 &&
+                                    Math.abs(pixels[i + 2] - rgb[2]) <= 15 &&
+                                    pixels[i + 3] > 0
+                                )
+                                    matches++;
+                            }
+                        });
+                    return matches;
+                },
+                { rgb, cssCenter, halfCssBox },
+            );
+        };
+
+        try {
+            for (const file of exportFiles) rmSync(file.path, { force: true });
+            await carta.goto();
+            await carta.loadImage('cube.fits');
+
+            const canvas = page.locator('.region-stage canvas').first();
+            const box = await canvas.boundingBox();
+            expect(box).not.toBeNull();
+            const cssCenter = { x: box!.width * 0.5, y: box!.height * 0.5 };
+
+            await page.getByTestId('annotation-shortcut-dropdown').click();
+            await page
+                .getByTestId('annotation-shortcut-dropdown-cross')
+                .click();
+            await canvas.dragTo(canvas, {
+                sourcePosition: {
+                    x: cssCenter.x,
+                    y: cssCenter.y,
+                },
+                targetPosition: {
+                    x: cssCenter.x + 50,
+                    y: cssCenter.y,
+                },
+            });
+
+            const crossState = () =>
+                page.evaluate(() => {
+                    const r = (
+                        window as any
+                    ).app.activeFrame.regionSet.regions.find(
+                        (item: any) => item.regionId === 1,
+                    );
+                    return (
+                        r && {
+                            regionType: r.regionType,
+                            isAnnotation: r.isAnnotation,
+                            name: r.nameString,
+                            center: r.center,
+                            size: r.size,
+                            rotation: r.rotation,
+                            color: r.color,
+                            lineWidth: r.lineWidth,
+                            dashLength: r.dashLength,
+                            opacity: r.opacity,
+                            locked: r.isLocked,
+                            controlPointsLength: r.controlPoints.length,
+                        }
+                    );
+                });
+
+            await expect.poll(crossState).toMatchObject({
+                regionType: 17,
+                isAnnotation: true,
+                controlPointsLength: 2,
+                locked: false,
+                opacity: 1,
+            });
+            const created = await crossState();
+            expect(created.size.x).toBeGreaterThan(0);
+            expect(created.size.y).toBeGreaterThan(0);
+            expect(created.size.y).toBeLessThan(created.size.x);
+
+            // Open center gap must have 0 gold pixels right at the center, while the 4 arms render gold pixels.
+            await expect
+                .poll(() =>
+                    rgbCountInCenterBox(
+                        [255, 186, 1],
+                        { x: cssCenter.x + 35, y: cssCenter.y },
+                        6,
+                    ),
+                )
+                .toBeGreaterThan(0);
+            await expect
+                .poll(() =>
+                    rgbCountInCenterBox(
+                        [255, 186, 1],
+                        { x: cssCenter.x, y: cssCenter.y - 35 },
+                        6,
+                    ),
+                )
+                .toBeGreaterThan(0);
+            await expect
+                .poll(() => rgbCountInCenterBox([255, 186, 1], cssCenter, 5))
+                .toBe(0);
+
+            // Edit geometry in Region Properties dialog.
+            await page.getByTestId('region-list-0-header-title').click();
+            const list = page.getByTestId('region-list-table');
+            const row = list.getByTestId('region-list-table-row-2');
+            await expect(row).toContainText('Cross');
+            await row.dblclick();
+
+            const dialog = page.locator('.region-dialog');
+            await dialog.getByTestId('region-dialog-config-tab-title').click();
+            await dialog.getByRole('radiogroup').getByText('Image').click();
+            const setInput = async (placeholder: string, value: string) => {
+                const input = dialog
+                    .getByPlaceholder(placeholder, { exact: true })
+                    .filter({ visible: true })
+                    .first();
+                await input.fill(value);
+                await input.press('Tab');
+            };
+
+            await setInput('Enter an annotation name', 'Target Cross');
+            const newOuter = Number((created.size.x * 1.2).toFixed(2));
+            const newGap = Number((created.size.x * 0.4).toFixed(2));
+            await setInput('Outer radius', String(newOuter));
+            await setInput('Inner gap', String(newGap));
+
+            // Invalid Inner gap >= Outer radius must be rejected.
+            const invalidGap = String(Number((newOuter + 5).toFixed(2)));
+            await setInput('Inner gap', invalidGap);
+            await expect.poll(crossState).toMatchObject({
+                name: 'Target Cross',
+            });
+            const afterInvalid = await crossState();
+            expect(afterInvalid.size.x).toBeCloseTo(newOuter, 1);
+            expect(afterInvalid.size.y).toBeCloseTo(newGap, 1);
+
+            // Setting Inner gap = 0 closes the center into a '+' cross; deselect so anchors do not hide center pixels.
+            await setInput('Inner gap', '0');
+            await expect.poll(async () => (await crossState())?.size.y).toBe(0);
+            await list.getByTestId('region-list-table-row-1').click();
+            await expect
+                .poll(() => rgbCountInCenterBox([255, 186, 1], cssCenter, 5))
+                .toBeGreaterThan(0);
+
+            // Reopen dialog, restore open gap and set rotation.
+            await row.dblclick();
+            await dialog.getByTestId('region-dialog-config-tab-title').click();
+            await dialog.getByRole('radiogroup').getByText('Image').click();
+            await setInput('Inner gap', String(newGap));
+            await setInput('P.A.', '30');
+            await expect.poll(crossState).toMatchObject({ rotation: 30 });
+            await expect
+                .poll(() => rgbCountInCenterBox([255, 186, 1], cssCenter, 5))
+                .toBe(0);
+
+            // Update styling and verify rendered pixels update.
+            await dialog.getByTestId('region-dialog-styling-tab-title').click();
+            await dialog.locator('.color-swatch-button').click();
+            await page.getByTitle('#FFFFFF').click();
+            await page.keyboard.press('Escape');
+            await setInput('Line width', '3');
+            await setInput('Dash length', '4');
+            await expect.poll(crossState).toMatchObject({
+                color: '#ffffff',
+                lineWidth: 3,
+                dashLength: 4,
+            });
+            await expect
+                .poll(() => regionRgbCount(page, [255, 255, 255]))
+                .toBeGreaterThan(0);
+
+            // Verify Cross annotation is excluded from spectral profiler choices.
+            await page.locator('#SpectralProfilerButton').click();
+            await page
+                .getByTestId('spectral-profiler-0-content')
+                .getByTestId('spectral-profiler-region-dropdown')
+                .click();
+            await expect(
+                page.getByRole('menuitem', {
+                    name: 'Target Cross',
+                    exact: true,
+                }),
+            ).toHaveCount(0);
+            await page.keyboard.press('Escape');
+
+            // Verify lock disables deletion and visibility toggles opacity.
+            await dialog.getByTestId('region-dialog-lock-button').click();
+            await expect(
+                dialog.getByTestId('region-dialog-delete-button'),
+            ).toBeDisabled();
+            await dialog.getByTestId('region-dialog-visibility-button').click();
+            await dialog.getByTestId('region-dialog-visibility-button').click();
+            await expect.poll(crossState).toMatchObject({ opacity: 0 });
+            await dialog.getByTestId('region-dialog-visibility-button').click();
+            await expect.poll(crossState).toMatchObject({ opacity: 1 });
+            await dialog.locator('.bp6-dialog-header').hover();
+            await dialog.getByTestId('region-dialog-lock-button').click();
+            await dialog
+                .getByTestId('region-dialog-header-close-button')
+                .click();
+
+            // Export and re-import through CRTF and DS9 dialogs.
+            const beforeExport = await crossState();
+            const browser = page.getByTestId('file-browser-dialog');
+            const directory = browser.getByPlaceholder(
+                'Input directory path with respect to the top level folder',
+            );
+            for (const file of exportFiles) {
+                await carta.selectMenuItem('File', 'Export Regions');
+                await browser.locator('.edit-path-button').click();
+                await directory.fill(fixtureBrowserPath);
+                await directory.press('Enter');
+                await browser
+                    .getByTestId('export-region-file-type-dropdown')
+                    .click();
+                await page
+                    .getByRole('menuitem', { name: `${file.type} region file` })
+                    .click();
+                await browser
+                    .getByPlaceholder('Enter file name')
+                    .fill(file.name);
+                await browser
+                    .getByRole('button', {
+                        name: 'Export regions',
+                        exact: true,
+                    })
+                    .click();
+                await expect(browser).toBeHidden();
+                await expect.poll(() => existsSync(file.path)).toBe(true);
+            }
+
+            const deleteCrossAndWait = async () => {
+                await row.dblclick();
+                await expect(
+                    dialog.getByTestId('region-dialog-delete-button'),
+                ).toBeEnabled();
+                await dialog.getByTestId('region-dialog-delete-button').click();
+                await expect
+                    .poll(() =>
+                        page.evaluate(
+                            () =>
+                                (window as any).app.activeFrame.regionSet
+                                    .regions.length,
+                        ),
+                    )
+                    .toBe(1);
+            };
+            await deleteCrossAndWait();
+
+            for (const file of exportFiles) {
+                await carta.selectMenuItem('File', 'Import Regions');
+                await browser.locator('.edit-path-button').click();
+                await directory.fill(fixtureBrowserPath);
+                await directory.press('Enter');
+                await browser.getByText(file.name, { exact: true }).click();
+                await browser
+                    .getByRole('button', { name: 'Load region', exact: true })
+                    .click();
+                await expect(browser).toBeHidden();
+                await expect
+                    .poll(() =>
+                        page.evaluate(() => {
+                            const r = (
+                                window as any
+                            ).app.activeFrame.regionSet.regions.find(
+                                (item: any) => item.regionId > 0,
+                            );
+                            return (
+                                r && {
+                                    regionType: r.regionType,
+                                    center: r.center,
+                                    size: r.size,
+                                    rotation: r.rotation,
+                                }
+                            );
+                        }),
+                    )
+                    .not.toBeNull();
+                const imported = await page.evaluate(() => {
+                    const r = (
+                        window as any
+                    ).app.activeFrame.regionSet.regions.find(
+                        (item: any) => item.regionId > 0,
+                    );
+                    return {
+                        regionType: r.regionType,
+                        center: r.center,
+                        size: r.size,
+                        rotation: r.rotation,
+                    };
+                });
+                expect(imported.regionType).toBe(17);
+                expect(imported.center.x).toBeCloseTo(beforeExport.center.x, 1);
+                expect(imported.center.y).toBeCloseTo(beforeExport.center.y, 1);
+                expect(imported.size.x).toBeCloseTo(beforeExport.size.x, 1);
+                expect(imported.size.y).toBeCloseTo(beforeExport.size.y, 1);
+                expect(imported.rotation).toBeCloseTo(beforeExport.rotation, 1);
+                await expect
+                    .poll(() => regionRgbCount(page, [255, 255, 255]))
+                    .toBeGreaterThan(0);
+                await deleteCrossAndWait();
+            }
+        } finally {
+            for (const file of exportFiles) rmSync(file.path, { force: true });
+        }
+    });
 });
 
 const annotationTypes = [
@@ -1505,6 +1868,7 @@ const annotationTypes = [
     { name: 'Text', type: 15 },
     { name: 'Compass', type: 16 },
     { name: 'Ruler', type: 14 },
+    { name: 'Cross', type: 17 },
 ];
 
 async function createAnnotations(page: Page) {
@@ -1522,8 +1886,8 @@ async function createAnnotations(page: Page) {
                 `annotation-shortcut-dropdown-${annotation.name.toLowerCase()}`,
             )
             .click();
-        const x = box!.width * (0.12 + (index % 5) * 0.18);
-        const y = box!.height * (index < 5 ? 0.3 : 0.65);
+        const x = box!.width * (0.12 + (index % 6) * 0.15);
+        const y = box!.height * (index < 6 ? 0.3 : 0.65);
         if (annotation.name === 'Point' || annotation.name === 'Compass') {
             await canvas.click({ position: { x, y } });
         } else if (
@@ -1537,6 +1901,11 @@ async function createAnnotations(page: Page) {
             ];
             for (const position of vertices) await canvas.click({ position });
             await canvas.dblclick({ position: vertices[2] });
+        } else if (annotation.name === 'Cross') {
+            await canvas.dragTo(canvas, {
+                sourcePosition: { x, y },
+                targetPosition: { x: x + 36, y },
+            });
         } else {
             await canvas.dragTo(canvas, {
                 sourcePosition: { x: x - 45, y: y - 30 },
