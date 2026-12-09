@@ -13,6 +13,33 @@ import path from 'node:path';
 const databases = new WeakMap<Page, WorkspaceDatabase>();
 /** The name that `expectStableSave` saves the restored session under. The database keeps it apart from the others. */
 const RECAPTURE_NAME = '__e2e_recapture__';
+/** The name under which the backend checks each saved workspace. It is deleted after the check. */
+const CHECK_NAME = '__e2e_schema_check__';
+/** The largest workspace that the controller accepts by default (`database.maxItemSize`, 10 MiB). */
+const MAX_ITEM_SIZE = 10 * 1024 * 1024;
+
+/**
+ * Returns why the backend or the controller would refuse the save of a workspace, or undefined. The
+ * worker's backend checks the workspace against its workspace schema. It stores the workspace under
+ * `CHECK_NAME`, which is then deleted.
+ */
+async function refusal(
+    page: Page,
+    url: string,
+    body: string,
+    workspace: unknown,
+) {
+    const size = Buffer.byteLength(body);
+    if (size > MAX_ITEM_SIZE)
+        return `it has ${size} bytes, more than the 10 MiB that the controller accepts`;
+    const check = await page.request.put(url, {
+        data: { workspaceName: CHECK_NAME, workspace },
+    });
+    if (!check.ok())
+        return `the backend refused it with HTTP ${check.status()}, so it does not match the workspace schema; see backend-logs`;
+    await page.request.delete(url, { data: { workspaceName: CHECK_NAME } });
+    return undefined;
+}
 
 // Keep workspace persistence inside the browser context; FITS/catalog reads still use CARTA.
 export class WorkspaceDatabase {
@@ -23,6 +50,8 @@ export class WorkspaceDatabase {
     recaptured: any;
     writes = 0;
     failWrites = false;
+    /** Why the last save was refused, when the backend or the controller would refuse it. */
+    refused?: string;
     /** Whether the app saved the workspace `name`, and no test edited it since. */
     isAsSaved(name: string) {
         return (
@@ -69,6 +98,16 @@ export class WorkspaceDatabase {
                 });
             } else if (this.failWrites) {
                 await route.fulfill({ status: 503, json: { success: false } });
+            } else if (
+                (this.refused = await refusal(
+                    page,
+                    route.request().url(),
+                    route.request().postData() ?? '',
+                    workspace,
+                ))
+            ) {
+                this.refused = `workspace "${workspaceName}": ${this.refused}`;
+                await route.fulfill({ status: 400, json: { success: false } });
             } else {
                 this.written.set(workspaceName, JSON.stringify(workspace));
                 this.writes++;
@@ -182,7 +221,7 @@ export async function save(
     await dialog.getByPlaceholder('Enter workspace name').fill(name);
     await workspaceSaveButton(dialog).click();
     await expect(dialog).toBeHidden();
-    expect(database.entries.has(name)).toBe(true);
+    expect(database.entries.has(name), database.refused).toBe(true);
     return database.entries.get(name);
 }
 /**
@@ -620,16 +659,39 @@ export class BackendGate {
 
 // Layer 09: the image view grid is a preference that a workspace applies for the session; settings and toolbar edits write the preference.
 // Answer preference writes in the browser so no grid default reaches the shared backend.
+/**
+ * Keeps the stored preferences of the page in memory. What a test writes then does not reach the
+ * worker's backend, which the next test uses. A reload still reads what the test wrote. The first GET
+ * of `PlaywrightDevPage.goto` returns its own preferences, because its route is added later.
+ */
+export class PreferenceStore {
+    readonly stored: Record<string, unknown> = {};
+    async install(page: Page) {
+        await page.route('**/database/preferences', async (route) => {
+            const request = route.request();
+            const method = request.method();
+            if (method === 'GET')
+                return route.fulfill({
+                    json: { success: true, preferences: { ...this.stored } },
+                });
+            if (method === 'PUT')
+                Object.assign(this.stored, request.postDataJSON());
+            if (method === 'DELETE')
+                for (const key of request.postDataJSON()?.keys ?? [])
+                    delete this.stored[key];
+            await route.fulfill({ json: { success: true } });
+        });
+    }
+}
+/** Records the preferences that the page writes. The writes go on to the `PreferenceStore` of the page. */
 export class PreferenceLog {
     readonly writes: Record<string, unknown>[] = [];
     async install(page: Page) {
         preferenceLogs.set(page, this);
         await page.route('**/database/preferences', async (route) => {
-            const method = route.request().method();
-            if (method === 'GET') return route.fallback();
-            if (method === 'PUT')
+            if (route.request().method() === 'PUT')
                 this.writes.push(route.request().postDataJSON());
-            await route.fulfill({ json: { success: true } });
+            await route.fallback();
         });
     }
     gridWrites() {
@@ -976,25 +1038,50 @@ async function compareScreens(
 /**
  * Returns what the session shows, read from the stores of the app, for a comparison before a save
  * and after a restore. It reads each value that the stores keep, not a list of values that the
- * workspace saves, so that a value that the workspace forgets shows as a difference. It follows only
- * plain objects, arrays and maps, and the stores that it names. It leaves out functions, long arrays
- * such as histograms, and links to other stores.
+ * workspace saves, so that a value that the workspace forgets shows as a difference. It follows plain
+ * objects, arrays and maps, the stores that it names, and the stores inside them, such as the fitting
+ * store of a spectral profiler. It names images and regions, and leaves out the stores of the app that
+ * it reads on their own. It leaves out functions and long arrays such as histograms. The docked layout
+ * is compared on screen by the round trip tests, because its model has random ids.
  */
 export function sessionState(page: Page) {
     return page.evaluate(() => {
         const app = (window as any).app;
+        // Links to these are left out: the app, its own stores, and the images and regions, which are read on their own.
+        const links = new WeakSet<object>([app]);
+        for (const value of Object.values(app))
+            if (value && typeof value === 'object') links.add(value);
+        for (const frame of app.frames) {
+            links.add(frame);
+            for (const region of frame.regionSet?.regions ?? [])
+                links.add(region);
+        }
+        // Each store is followed once, so that two stores that link to each other do not loop.
+        const followed = new WeakSet<object>();
         // Values that the app works out or counts as it runs: handles of AST objects and timers,
         // times, the value under the mouse, and caches.
         const skippedKey =
-            /AST$|^wcsInfo|^cachedTransformedWcsInfo$|^spectralFrame$|Handle$|Handler$|Timestamp$|Token$|^regionApproximationMap$|^cursorValue$|^cursorInfo$|^isZooming$|^generation$|^disposers$|^framePixelRatio$|^renderKey$/;
+            /AST$|^wcsInfo|^cachedTransformedWcsInfo$|^spectralFrame$|Handle$|Handler$|Timestamp$|Token$|^regionApproximationMap$|^cursorValue$|^cursorInfo$|^isZooming$|^generation$|^disposers$|^framePixelRatio$|^renderKey$|^isHoverImage$|^focusedRegion$|^selectionPivotRegionId$|^pending|Timer$|^dataVersion$|^dataGeneration$|^progress$|^filteredRowCount$|^linePlotInitXYBoundaries$|InfoHeight$|^infoHeight$|_$|^\$mobx/;
+        // MobX maps and sets, whose classes can have other names in a production build
+        const isMapLike = (value: any) =>
+            value instanceof Map ||
+            (typeof value.entries === 'function' &&
+                typeof value.get === 'function' &&
+                typeof value.has === 'function');
+        const isSetLike = (value: any) =>
+            value instanceof Set ||
+            (typeof value.values === 'function' &&
+                typeof value.add === 'function' &&
+                typeof value.has === 'function' &&
+                typeof value.get !== 'function');
         const isPlain = (value: any) => {
             const prototype = Object.getPrototypeOf(value);
             return (
                 prototype === Object.prototype ||
                 prototype === null ||
                 Array.isArray(value) ||
-                value instanceof Map ||
-                value instanceof Set ||
+                isMapLike(value) ||
+                isSetLike(value) ||
                 // MobX arrays, maps and objects
                 /^Observable/.test(prototype?.constructor?.name ?? '')
             );
@@ -1004,18 +1091,21 @@ export function sessionState(page: Page) {
                 return undefined;
             }
             if (typeof value === 'number') {
-                return Number.isFinite(value) ? value : String(value);
+                // The backend can compute a statistic with another rounding of the last bit.
+                return Number.isFinite(value)
+                    ? Number(value.toPrecision(12))
+                    : String(value);
             }
             if (value === null || typeof value !== 'object') {
                 return value;
             }
-            if (ArrayBuffer.isView(value) || depth > 4) {
+            if (ArrayBuffer.isView(value) || depth > 6) {
                 return undefined;
             }
-            if (value instanceof Map) {
-                return dump(Object.fromEntries(value), depth);
+            if (isMapLike(value)) {
+                return dump(Object.fromEntries(value.entries()), depth);
             }
-            if (value instanceof Set || Array.isArray(value)) {
+            if (isSetLike(value) || Array.isArray(value)) {
                 const items = [...value];
                 // An item that is a store, such as an image, is named, not followed.
                 return items.length > 50
@@ -1038,7 +1128,15 @@ export function sessionState(page: Page) {
                     !ArrayBuffer.isView(item) &&
                     !isPlain(item)
                 ) {
-                    continue;
+                    if (
+                        links.has(item) ||
+                        followed.has(item) ||
+                        item instanceof Node ||
+                        item instanceof Window
+                    ) {
+                        continue;
+                    }
+                    followed.add(item);
                 }
                 const dumped = dump(item, depth + 1);
                 if (dumped !== undefined) {
@@ -1047,7 +1145,11 @@ export function sessionState(page: Page) {
             }
             return result;
         };
-        const store = (value: any) => (value ? dump(value, 0) : undefined);
+        const store = (value: any) => {
+            if (!value) return undefined;
+            if (typeof value === 'object') followed.add(value);
+            return dump(value, 0);
+        };
         const imageOf = (frame: any) => ({
             name: frame.filename,
             frame: store(frame),
@@ -1073,7 +1175,12 @@ export function sessionState(page: Page) {
             .map((generator: any) => imageOf(generator.previewFrame));
         const widgets: Record<string, any> = {};
         for (const [name, value] of Object.entries(app.widgetsStore)) {
-            if (value instanceof Map && /Widgets$/.test(name)) {
+            if (
+                value &&
+                typeof value === 'object' &&
+                isMapLike(value) &&
+                /Widgets$/.test(name)
+            ) {
                 widgets[name] = [...value.values()].map(store);
             }
         }
@@ -1137,6 +1244,7 @@ export function sessionState(page: Page) {
             dialogs: store(app.dialogStore),
             animator: store(app.animatorStore),
             imageView: store(app.imageViewConfigStore),
+            channelMap: store(app.channelMapStore),
             catalogs: [...app.catalogStore.catalogProfileStores.entries()].map(
                 ([id, profile]: any) => ({
                     profile: store(profile),

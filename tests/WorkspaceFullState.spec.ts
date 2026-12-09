@@ -21,6 +21,7 @@ import {
     stateDifferences,
     workspaceWarnings,
     expectBackendStoresUserData,
+    PreferenceStore,
 } from './helpers/workspace';
 
 /**
@@ -59,6 +60,7 @@ test.describe('Workspace full state', () => {
     test.setTimeout(120_000);
     let database: WorkspaceDatabase;
     test.beforeEach(async ({ page }) => {
+        await new PreferenceStore().install(page);
         page.setDefaultTimeout(10_000);
         database = new WorkspaceDatabase();
         await database.install(page);
@@ -331,5 +333,32 @@ test.describe('Workspace full state', () => {
         expect(
             stateDifferences(fresh, await sessionState(page), UNKEPT_STATE),
         ).toEqual([]);
+    });
+
+    test('Sees a value that differs in a store inside a widget after the open', async ({
+        page,
+    }) => {
+        await load(page, 'cube.fits');
+        await run(
+            page,
+            `app.widgetsStore.createFloatingSpectralProfilerWidget();
+            [...app.widgetsStore.spectralProfileWidgets.values()].at(-1).smoothingStore.setBoxcarSize(4);`,
+        );
+        const before = await sessionState(page);
+        await save(page, database, 'control');
+        expect(await openWorkspace(page, 'control')).toBe(0);
+        // The comparison must see a change that no workspace makes, deep inside a widget.
+        await run(
+            page,
+            `[...app.widgetsStore.spectralProfileWidgets.values()].at(-1).smoothingStore.setBoxcarSize(6);`,
+        );
+        const differences = stateDifferences(
+            before,
+            await sessionState(page),
+            UNKEPT_STATE,
+        );
+        expect(differences).toEqual([
+            expect.stringMatching(/\.smoothingStore\.boxcarSize: 4 -> 6$/),
+        ]);
     });
 });

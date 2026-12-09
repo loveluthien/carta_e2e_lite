@@ -11,6 +11,7 @@ import {
     settledScreen,
     workspaceDialog,
     workspaceSaveButton,
+    PreferenceStore,
 } from './helpers/workspace';
 
 // These tests save workspaces to the backend, as the tester does, and do not mock the
@@ -223,6 +224,7 @@ test.beforeAll(async ({ cartaBackend }) => {
 
 test.describe('Workspace saved to the backend', () => {
     test.beforeEach(async ({ page }) => {
+        await new PreferenceStore().install(page);
         await newSession(page);
     });
 

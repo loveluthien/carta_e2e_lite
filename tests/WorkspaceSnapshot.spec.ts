@@ -24,6 +24,7 @@ import {
     workspaceWarnings,
     expectBackendStoresUserData,
     workspaceSaveButton,
+    PreferenceStore,
 } from './helpers/workspace';
 
 test.beforeAll(async ({ cartaBackend }) => {
@@ -37,6 +38,7 @@ let gate: BackendGate;
 function useWorkspace() {
     test.setTimeout(90_000);
     test.beforeEach(async ({ page }) => {
+        await new PreferenceStore().install(page);
         page.setDefaultTimeout(10_000);
         database = new WorkspaceDatabase();
         await database.install(page);

@@ -72,9 +72,10 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [ViewerWorkspace](./ViewerWorkspace.md)       |     8 | Offset grids, popout viewer, channel-map beams, workspace restore with regions/HDU/matching/contours and with blending.                                                                                |
 | [Workspace](./Workspace.md)                   |   103 | Workspace v2 image/catalog persistence, plots, selection, online queries, loading guards, concurrent restores and failures.                                                                            |
 | [WorkspaceBackend](./WorkspaceBackend.md)     |     4 | Workspaces saved to the backend through the UI, reopened in a new session over another image; replace and delete.                                                                                      |
-| [WorkspaceFullState](./WorkspaceFullState.md) |     7 | The whole state of the app before a save and after an open in a new session of a user with other preferences, with moment, PV and PV preview images, and over a used session.                          |
+| [WorkspaceFullState](./WorkspaceFullState.md) |     8 | The whole state of the app before a save and after an open in a new session of a user with other preferences, with moment, PV and PV preview images, and over a used session.                          |
 | [WorkspaceSnapshot](./WorkspaceSnapshot.md)   |    39 | Session state besides images, regions and catalogs: widget, dialog, toolbar and panel settings, online query forms and generated previews.                                                             |
 | [WorkspaceRoundTrip](./WorkspaceRoundTrip.md) |    11 | Contours, vectors, regions, annotations, pan and zoom, render settings, a color blend, PV axis zoom and the docked layout come back as they looked, checked by screenshot comparison.                  |
+| [WorkspaceStorage](./WorkspaceStorage.md)     |     9 | Workspaces kept in the browser, on a read-only server and on a server that refuses a save: replace, delete, storage full, 413, 403 and 400 messages, the backend schema check, share links.            |
 
 ## Coverage notes
 

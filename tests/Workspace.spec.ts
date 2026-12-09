@@ -46,6 +46,7 @@ import {
     workspaceDialog,
     workspaceWarnings,
     expectBackendStoresUserData,
+    PreferenceStore,
 } from './helpers/workspace';
 
 const graph = (page: Page, type: string) =>
@@ -312,6 +313,7 @@ test.describe('Workspace', () => {
     let database: WorkspaceDatabase;
     let gate: BackendGate;
     test.beforeEach(async ({ page }) => {
+        await new PreferenceStore().install(page);
         page.setDefaultTimeout(10_000);
         database = new WorkspaceDatabase();
         await database.install(page);

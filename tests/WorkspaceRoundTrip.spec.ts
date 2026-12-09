@@ -10,6 +10,7 @@ import {
     settledScreen,
     workspaceWarnings,
     expectBackendStoresUserData,
+    PreferenceStore,
 } from './helpers/workspace';
 
 // Each test saves a session, changes it, opens the workspace again and checks that the app looks as
@@ -22,6 +23,7 @@ test.describe('Workspace round trip', () => {
     test.setTimeout(120_000);
     let database: WorkspaceDatabase;
     test.beforeEach(async ({ page }) => {
+        await new PreferenceStore().install(page);
         page.setDefaultTimeout(10_000);
         database = new WorkspaceDatabase();
         await database.install(page);
