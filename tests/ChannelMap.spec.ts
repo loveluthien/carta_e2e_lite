@@ -53,6 +53,11 @@ async function openMap(page: Page) {
 
 async function openSteppedMap(page: Page) {
     const carta = await openMap(page);
+    // Channel step comes from carta-frontend#2863; skip on a frontend without it.
+    test.skip(
+        (await channelStep(page).count()) === 0,
+        'Needs the Channel step control (carta-frontend#2863)',
+    );
     await page.getByTestId('animator-0-header-title').click();
     await toggle(page, 'Show channel string');
     await page.evaluate(() => {
@@ -197,6 +202,77 @@ async function settledPanels(page: Page) {
 
 const near = (a: number, b: number, tolerance = 2) =>
     Math.abs(a - b) <= tolerance;
+
+// Count raster tiles per file, hold a file's tiles and histograms, and drop the connection.
+async function watchTiles(page: Page) {
+    const tiles = new Map<number, number>();
+    const holdFiles = new Set<number>();
+    const held: Array<() => void> = [];
+    let drop = () => {};
+    await page.routeWebSocket(
+        (url) => url.port === (process.env.CARTA_PORT ?? '3102'),
+        (ws) => {
+            const server = ws.connectToServer();
+            drop = () => {
+                ws.close({ code: 1012, reason: 'Injected connection loss' });
+                server.close();
+            };
+            ws.onMessage((message) => server.send(message));
+            server.onMessage((message) => {
+                const event =
+                    Buffer.isBuffer(message) && message.length >= 8
+                        ? message.readUInt16LE(0)
+                        : undefined;
+                // CARTA EventType: REGION_HISTOGRAM_DATA=23, RASTER_TILE_DATA=32,
+                // RASTER_TILE_SYNC=49. Each starts with file_id, an sfixed32 field 1
+                // that protobuf leaves out when it is 0.
+                if (event === 23 || event === 32 || event === 49) {
+                    const data = message as Buffer;
+                    const fileId =
+                        data.length >= 13 && data[8] === 0x0d
+                            ? data.readInt32LE(9)
+                            : 0;
+                    if (event === 32) {
+                        tiles.set(fileId, (tiles.get(fileId) ?? 0) + 1);
+                    }
+                    if (holdFiles.has(fileId)) {
+                        held.push(() => ws.send(message));
+                        return;
+                    }
+                }
+                ws.send(message);
+            });
+        },
+    );
+    return {
+        tiles,
+        hold: (fileId: number) => holdFiles.add(fileId),
+        held: () => held.length,
+        release() {
+            holdFiles.clear();
+            held.splice(0).forEach((send) => send());
+        },
+        drop: () => drop(),
+    };
+}
+
+async function retryConnection(page: Page) {
+    const alert = page.getByRole('alertdialog');
+    await expect(alert).toContainText('disconnected from the server');
+    await alert.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(alert).toBeHidden();
+    await expect
+        .poll(() =>
+            page.evaluate(() => {
+                const app = (window as any).app;
+                return (
+                    app.backendService.connectionStatus === 2 &&
+                    !app.isResumingSession
+                );
+            }),
+        )
+        .toBe(true);
+}
 
 test.describe('Channel Map Widget', () => {
     test.setTimeout(90000);
@@ -984,5 +1060,172 @@ test.describe('Channel Map Widget', () => {
                 (await centers()).every(([v], i) => v > before[i][0]),
             )
             .toBe(true);
+    });
+
+    test('Streams tiles only for the visible blend layers and names the channel reference', async ({
+        page,
+    }) => {
+        const watch = await watchTiles(page);
+        const carta = await openBlend(
+            page,
+            ['cube.fits', 'stokes.Q.fits'],
+            [
+                ['#ff0000', 16],
+                ['#00ff00', 32],
+            ],
+        );
+        await expect(
+            widget(page).getByTestId('channel-map-blend-note'),
+        ).toContainText('Channels follow cube.fits');
+        const both = await settledPanels(page);
+        expect(both.every(([r, g]) => r > 0 && near(r, g))).toBe(true);
+
+        // A hidden layer gets no tiles for the next page.
+        await rasterButtons(page).nth(1).click();
+        watch.tiles.clear();
+        await setNumber(startChannel(page), 1);
+        await expect(labels(page)).toHaveText(['1', '2', '3', '4']);
+        await expect
+            .poll(async () =>
+                (await settledPanels(page)).every(([r, g]) => r > 0 && g === 0),
+            )
+            .toBe(true);
+        expect(watch.tiles.get(0)).toBeGreaterThan(0);
+        expect(watch.tiles.get(1)).toBeUndefined();
+
+        // Showing it again requests its tiles.
+        await rasterButtons(page).nth(1).click();
+        await expect
+            .poll(async () =>
+                (await settledPanels(page)).every(
+                    ([r, g]) => r > 0 && near(r, g),
+                ),
+            )
+            .toBe(true);
+        expect(watch.tiles.get(1)).toBeGreaterThan(0);
+
+        // A hidden blend raster gets no tiles at all.
+        await page.mouse.move(0, 0);
+        await rasterButtons(page).nth(2).click();
+        await expect(page.locator('#raster-canvas')).toHaveCount(0);
+        watch.tiles.clear();
+        await setNumber(startChannel(page), 0);
+        await expect(labels(page)).toHaveText(['0', '1', '2', '3']);
+        await page.waitForTimeout(1000);
+        expect([...watch.tiles.values()]).toEqual([]);
+        await carta.closeWidget('channel-map-control');
+        await rasterButtons(page).nth(2).click();
+        await page.mouse.move(0, 0);
+        await expect.poll(() => settledPanels(page)).toEqual(both);
+    });
+
+    test('Keeps the previous blend until every layer of a new channel is ready', async ({
+        page,
+    }) => {
+        const watch = await watchTiles(page);
+        await openBlend(
+            page,
+            ['cube.fits', 'stokes.Q.fits'],
+            [
+                ['#ff0000', 16],
+                ['#00ff00', 32],
+            ],
+        );
+        await toggle(page, 'Enable channel map mode');
+        await expect(labels(page)).toHaveCount(0);
+        const center = () =>
+            page
+                .locator('#raster-canvas')
+                .evaluate((canvas: HTMLCanvasElement) =>
+                    Array.from(
+                        canvas
+                            .getContext('2d')!
+                            .getImageData(
+                                Math.floor(canvas.width / 2),
+                                Math.floor(canvas.height * 0.45),
+                                1,
+                                1,
+                            ).data,
+                    ),
+                );
+        await expect
+            .poll(async () => {
+                const [r, g] = await center();
+                return r > 0 && near(r, g);
+            })
+            .toBe(true);
+        const before = await center();
+
+        // Hold the green layer's tiles and histogram; the red layer's arrive.
+        watch.hold(1);
+        await page.getByTestId('animator-0-header-title').click();
+        await page.getByTestId('animator-next-button').click();
+        await expect.poll(() => watch.held()).toBeGreaterThan(0);
+        await expect
+            .poll(() =>
+                page.evaluate(
+                    () =>
+                        (window as any).app.frames[0].renderConfig.histChannel,
+                ),
+            )
+            .toBe(1);
+        await page.waitForTimeout(500);
+        expect(await center()).toEqual(before);
+
+        watch.release();
+        await expect
+            .poll(async () => {
+                const [r, g] = await center();
+                return r > before[0] && near(r, g);
+            })
+            .toBe(true);
+    });
+
+    test('Restores a color blending channel map after the connection drops', async ({
+        page,
+    }) => {
+        const watch = await watchTiles(page);
+        const carta = await openBlend(
+            page,
+            ['cube.fits', 'stokes.Q.fits'],
+            [
+                ['#ff0000', 16],
+                ['#00ff00', 32],
+            ],
+        );
+        await carta.closeWidget('channel-map-control');
+        await page.mouse.move(0, 0);
+        await expect
+            .poll(async () =>
+                (await settledPanels(page)).every(
+                    ([r, g]) => r > 0 && near(r, g),
+                ),
+            )
+            .toBe(true);
+        const before = await panelPixels(page);
+
+        watch.tiles.clear();
+        watch.drop();
+        await retryConnection(page);
+        await expect(labels(page)).toHaveCount(4);
+        await expect.poll(() => settledPanels(page)).toEqual(before);
+
+        // The resumed session streams both layers for a new page.
+        await carta.selectMenuItem('Widgets', 'Channel Map Control');
+        await setNumber(startChannel(page), 1);
+        await expect(labels(page)).toHaveText(['1', '2', '3', '4']);
+        await carta.closeWidget('channel-map-control');
+        await page.mouse.move(0, 0);
+        await expect
+            .poll(async () => {
+                const pixels = await settledPanels(page);
+                return (
+                    pixels.every(([r, g]) => r > 0 && near(r, g)) &&
+                    near(pixels[0][0], before[1][0])
+                );
+            })
+            .toBe(true);
+        expect(watch.tiles.get(0)).toBeGreaterThan(0);
+        expect(watch.tiles.get(1)).toBeGreaterThan(0);
     });
 });
