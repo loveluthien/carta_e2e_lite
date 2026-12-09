@@ -1304,6 +1304,11 @@ preferencesTest.describe('Preferences', () => {
                 'compatibilityAipsBeamSupport',
                 true,
             );
+            // The store changes before the PUT reaches the database: wait for
+            // the save, or the reload can cancel it.
+            await expect
+                .poll(() => saved.compatibilityAipsBeamSupport)
+                .toBe(true);
             await page.reload();
             await new PlaywrightDevPage(page).loadImage('cube.fits');
             await page.getByTestId('preference-dialog-button').click();
