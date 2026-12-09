@@ -20,6 +20,7 @@ import {
     start,
     stateDifferences,
     workspaceWarnings,
+    expectBackendStoresUserData,
 } from './helpers/workspace';
 
 /**
@@ -50,6 +51,10 @@ const OPENER_PREFERENCES = {
 // Each test builds a session, saves it, opens it in a new session of a user with other
 // preferences, and compares what the stores hold before and after. A value that no test names
 // shows here too.
+test.beforeAll(async ({ cartaBackend }) => {
+    await expectBackendStoresUserData(cartaBackend.url);
+});
+
 test.describe('Workspace full state', () => {
     test.setTimeout(120_000);
     let database: WorkspaceDatabase;

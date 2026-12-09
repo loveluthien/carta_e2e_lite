@@ -151,6 +151,26 @@ export async function choose(page: Page, button: Locator, name: string) {
     await button.click();
     await page.getByRole('menuitem', { name, exact: true }).last().click();
 }
+/**
+ * Fails unless the backend stores user data and accepts changes. The frontend sends workspaces to the
+ * server only when the backend's /config reports `database: "readWrite"`. A backend without
+ * CARTAvis/carta-backend#1703 does not report it, so the frontend keeps workspaces in the browser.
+ */
+export async function expectBackendStoresUserData(backendUrl: string) {
+    const config = await (await fetch(`${backendUrl}/config`)).json();
+    expect(
+        config.database,
+        `${backendUrl}/config must report "database": "readWrite". The workspace tests need a backend with CARTAvis/carta-backend#1703.`,
+    ).toBe('readWrite');
+}
+/**
+ * The Save button of the Workspace dialog. It says "Checking…" while the session is checked, and
+ * "Save without N items" when the workspace cannot keep some items. Its name also finds it on dev.
+ */
+export const workspaceSaveButton = (dialog: Locator) =>
+    dialog.getByRole('button', {
+        name: /^(Save|Save without \d+ items?|Checking…)$/,
+    });
 export async function save(
     page: Page,
     database: WorkspaceDatabase,
@@ -160,8 +180,7 @@ export async function save(
     const dialog = workspaceDialog(page);
     await expect(dialog).toBeVisible();
     await dialog.getByPlaceholder('Enter workspace name').fill(name);
-    // The button says "Save without N items" when the session has items that the workspace cannot keep.
-    await dialog.getByTestId('workspace-save-button').click();
+    await workspaceSaveButton(dialog).click();
     await expect(dialog).toBeHidden();
     expect(database.entries.has(name)).toBe(true);
     return database.entries.get(name);

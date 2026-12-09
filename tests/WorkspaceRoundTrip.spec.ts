@@ -9,10 +9,15 @@ import {
     screenDifference,
     settledScreen,
     workspaceWarnings,
+    expectBackendStoresUserData,
 } from './helpers/workspace';
 
 // Each test saves a session, changes it, opens the workspace again and checks that the app looks as
 // it did before the save. These cover what the round trips in Workspace.spec.ts do not show.
+test.beforeAll(async ({ cartaBackend }) => {
+    await expectBackendStoresUserData(cartaBackend.url);
+});
+
 test.describe('Workspace round trip', () => {
     test.setTimeout(120_000);
     let database: WorkspaceDatabase;

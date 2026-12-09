@@ -1,12 +1,16 @@
 import { expect, test, type Locator, type Page } from '../fixtures';
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
 import { fixtureBrowserPath, load, PlaywrightDevPage } from '../utilities';
 import {
     canvasRgbCount,
+    expectBackendStoresUserData,
     expectSameScreen,
     openWorkspace,
     settledScreen,
     workspaceDialog,
+    workspaceSaveButton,
 } from './helpers/workspace';
 
 // These tests save workspaces to the backend, as the tester does, and do not mock the
@@ -20,24 +24,29 @@ const newName = () => {
     return name;
 };
 
-const storedNames = (page: Page) =>
-    page.evaluate(async () =>
-        ((await (window as any).app.apiService.getWorkspaceList()) ?? []).map(
-            (item: any) => item.name,
-        ),
-    );
-const stored = (page: Page, name: string) =>
-    page.evaluate(
-        (name) => (window as any).app.apiService.getWorkspace(name),
-        name,
-    );
+// The backend keeps each workspace in a file of the worker's HOME. The tests read the files, so that they
+// check what the backend stored, not what the frontend reads back.
+const workspaceFolder = (home: string) =>
+    path.join(home, '.carta', 'config', 'workspaces');
+const storedNames = (home: string) =>
+    existsSync(workspaceFolder(home))
+        ? readdirSync(workspaceFolder(home))
+              .filter((file) => file.endsWith('.json'))
+              .map((file) => file.slice(0, -'.json'.length))
+        : [];
+const stored = (home: string, name: string) => {
+    const file = path.join(workspaceFolder(home), `${name}.json`);
+    return existsSync(file)
+        ? JSON.parse(readFileSync(file, 'utf8'))
+        : undefined;
+};
 
 async function saveWorkspace(page: Page, name: string) {
     await new PlaywrightDevPage(page).selectMenuItem('File', 'Save Workspace');
     const dialog = workspaceDialog(page);
     await expect(dialog).toBeVisible();
     await dialog.getByPlaceholder('Enter workspace name').fill(name);
-    await dialog.getByTestId('workspace-save-button').click();
+    await workspaceSaveButton(dialog).click();
 }
 
 /** Starts a new session in the same page, so that nothing from before the reload is left. */
@@ -208,6 +217,10 @@ async function chooseSwatch(panel: Locator, label: RegExp, index: number) {
     return color.match(/\d+/g)!.slice(0, 3).map(Number);
 }
 
+test.beforeAll(async ({ cartaBackend }) => {
+    await expectBackendStoresUserData(cartaBackend.url);
+});
+
 test.describe('Workspace saved to the backend', () => {
     test.beforeEach(async ({ page }) => {
         await newSession(page);
@@ -227,6 +240,7 @@ test.describe('Workspace saved to the backend', () => {
 
     test('Restores contours, a vector overlay, a region and an appended HDU matched in XY after a reload over another image', async ({
         page,
+        cartaBackend,
     }, info) => {
         await load(page, 'hdu-coverage.fits');
         await drawRectangle(page);
@@ -267,7 +281,7 @@ test.describe('Workspace saved to the backend', () => {
         const name = newName();
         await saveWorkspace(page, name);
         await expect(workspaceDialog(page)).toBeHidden();
-        expect(await storedNames(page)).toContain(name);
+        expect(storedNames(cartaBackend.home)).toContain(name);
 
         // Start again, and open another image first, so that the restore replaces a session
         // that is not the saved one.
@@ -346,13 +360,14 @@ test.describe('Workspace saved to the backend', () => {
 
     test('Asks before replacing a workspace of the same name, and deletes it from the dialog', async ({
         page,
+        cartaBackend,
     }) => {
         await load(page, 'cube.fits');
         const name = newName();
         await saveWorkspace(page, name);
         await expect(workspaceDialog(page)).toBeHidden();
         const colorMap = async () =>
-            (await stored(page, name))?.files?.[0]?.renderConfig?.colorMap;
+            stored(cartaBackend.home, name)?.files?.[0]?.renderConfig?.colorMap;
         const first = await colorMap();
         expect(first).toBeTruthy();
 
@@ -376,9 +391,7 @@ test.describe('Workspace saved to the backend', () => {
         expect(await colorMap()).toBe(first);
 
         // OK replaces it.
-        await workspaceDialog(page)
-            .getByTestId('workspace-save-button')
-            .click();
+        await workspaceSaveButton(workspaceDialog(page)).click();
         await alert.getByRole('button', { name: 'OK', exact: true }).click();
         await expect(workspaceDialog(page)).toBeHidden();
         await expect.poll(colorMap).toBe('viridis');
@@ -400,7 +413,9 @@ test.describe('Workspace saved to the backend', () => {
         await expect(
             dialog.locator('.filename-cell').getByText(name, { exact: true }),
         ).toBeHidden();
-        await expect.poll(() => storedNames(page)).not.toContain(name);
+        await expect
+            .poll(() => storedNames(cartaBackend.home))
+            .not.toContain(name);
         saved.delete(name);
     });
 

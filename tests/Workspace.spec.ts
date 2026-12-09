@@ -45,6 +45,7 @@ import {
     start,
     workspaceDialog,
     workspaceWarnings,
+    expectBackendStoresUserData,
 } from './helpers/workspace';
 
 const graph = (page: Page, type: string) =>
@@ -300,6 +301,10 @@ function simbadResponse() {
         ],
     };
 }
+
+test.beforeAll(async ({ cartaBackend }) => {
+    await expectBackendStoresUserData(cartaBackend.url);
+});
 
 // One backend is shared with the other specs; workspace storage and remote services are per-page.
 test.describe('Workspace', () => {

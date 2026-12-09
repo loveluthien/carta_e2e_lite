@@ -22,7 +22,13 @@ import {
     WorkspaceDatabase,
     workspaceDialog,
     workspaceWarnings,
+    expectBackendStoresUserData,
+    workspaceSaveButton,
 } from './helpers/workspace';
+
+test.beforeAll(async ({ cartaBackend }) => {
+    await expectBackendStoresUserData(cartaBackend.url);
+});
 
 // Each test changes the session, saves a workspace, changes the session again, opens the workspace
 // and checks that the session is as it was saved.
@@ -651,7 +657,7 @@ test.describe('Workspace snapshot of dialogs', () => {
             'Could not save the code in the Snippet dialog: it is not saved as a snippetSave the snippet first, then save the workspace',
         );
         await dialog.getByPlaceholder('Enter workspace name').fill('snippet');
-        await expect(dialog.getByTestId('workspace-save-button')).toHaveText(
+        await expect(workspaceSaveButton(dialog)).toHaveText(
             'Save without 1 item',
         );
     });
@@ -948,7 +954,7 @@ test.describe('Workspace snapshot of the image toolbar and online queries', () =
             'Could not save the region "Refused" of catalog-image.fits: the backend has not accepted the region' +
                 'Wait until the backend accepts the region, or delete the region and draw it again',
         ]);
-        await expect(dialog.getByTestId('workspace-save-button')).toHaveText(
+        await expect(workspaceSaveButton(dialog)).toHaveText(
             'Save without 1 item',
         );
         await page.keyboard.press('Escape');
@@ -2071,9 +2077,7 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
         });
         // The dialog stays open. Its list and its button follow the session.
         await expect(dialog.getByTestId('workspace-save-issue')).toHaveCount(0);
-        await expect(dialog.getByTestId('workspace-save-button')).toHaveText(
-            'Save',
-        );
+        await expect(workspaceSaveButton(dialog)).toHaveText('Save');
         await page.keyboard.press('Escape');
     });
 
@@ -2095,12 +2099,11 @@ test.describe('Workspace snapshot of generated images, panels and settings', () 
             ).toHaveText(
                 'Cannot save workspace while a moment or PV image is still being made or an image fitting is still running. Please wait for it to finish.',
             );
-            await expect(
-                dialog.getByTestId('workspace-save-button'),
-            ).toHaveAttribute('aria-disabled', 'true');
-            await expect(
-                dialog.getByTestId('workspace-save-button'),
-            ).toHaveText('Save');
+            await expect(workspaceSaveButton(dialog)).toHaveAttribute(
+                'aria-disabled',
+                'true',
+            );
+            await expect(workspaceSaveButton(dialog)).toHaveText('Save');
             await dialog
                 .getByPlaceholder('Enter workspace name')
                 .press('Enter');
