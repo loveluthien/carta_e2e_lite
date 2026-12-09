@@ -1,4 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
+import {
+    controllerStatePath,
+    controllerUsername,
+} from './scripts/carta-backend';
 import { defaultWorkers, testGroups } from './scripts/test-projects.mjs';
 
 /**
@@ -32,6 +36,10 @@ export default defineConfig({
     use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 1920, height: 1080 },
+        /* Signed in to carta-controller by global-setup.ts, if it is used. */
+        storageState: controllerUsername ? controllerStatePath : undefined,
+        /* Set CARTA_IGNORE_HTTPS_ERRORS=1 for a server with a self-signed certificate. */
+        ignoreHTTPSErrors: process.env.CARTA_IGNORE_HTTPS_ERRORS === '1',
 
         /* Trace every attempt and keep the traces of failed ones. Tracing only
            the retry slows that attempt alone, which can hide a race. See

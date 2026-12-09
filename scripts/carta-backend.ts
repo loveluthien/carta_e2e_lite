@@ -13,6 +13,35 @@ if (!Number.isInteger(basePort) || basePort < 1 || basePort > 65535) {
 // Set CARTA_BACKEND_URL to run every worker against one running backend.
 const externalBackendUrl = process.env.CARTA_BACKEND_URL || undefined;
 
+// A backend on another machine cannot read files that the tests write locally.
+const backendIsRemote =
+    !!externalBackendUrl &&
+    !['localhost', '127.0.0.1', '[::1]'].includes(
+        new URL(externalBackendUrl).hostname,
+    );
+// With a remote backend, set CARTA_SCRATCH_FOLDER to a folder that the backend
+// can write into, as a path from its top-level folder, such as /e2e_scratch.
+const scratchBrowserPath = process.env.CARTA_SCRATCH_FOLDER || undefined;
+
+// To run against carta-controller, also set CARTA_CONTROLLER_USERNAME and
+// CARTA_CONTROLLER_PASSWORD_FILE, a file that holds the password. The tests
+// then sign in through /api/auth/login, so the controller must use PAM or LDAP.
+const controllerUsername = process.env.CARTA_CONTROLLER_USERNAME || undefined;
+const controllerPasswordFile =
+    process.env.CARTA_CONTROLLER_PASSWORD_FILE || undefined;
+// global-setup.ts saves the controller's cookie here for the browsers.
+const controllerStatePath = path.join(
+    projectRoot,
+    'playwright',
+    '.auth',
+    'controller.json',
+);
+if (controllerUsername && (!externalBackendUrl || !controllerPasswordFile)) {
+    throw new Error(
+        'Set CARTA_BACKEND_URL and CARTA_CONTROLLER_PASSWORD_FILE with CARTA_CONTROLLER_USERNAME',
+    );
+}
+
 const backendDirectory = process.env.backend_dir;
 const frontendDirectory = process.env.frontend_dir;
 const fixtureDirectory = path.join(projectRoot, 'test_data');
@@ -41,8 +70,13 @@ const backendArgumentsFor = (port: number) => [
 
 export {
     backendArgumentsFor,
+    backendIsRemote,
     backendExecutable,
     backendLogDirectory,
     basePort,
+    controllerPasswordFile,
+    controllerStatePath,
+    controllerUsername,
     externalBackendUrl,
+    scratchBrowserPath,
 };

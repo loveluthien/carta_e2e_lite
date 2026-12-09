@@ -30,6 +30,23 @@ npm test -- --project=test-group5
 
 The groups only name the snapshot files now; they no longer run one after another. Set `CARTA_BACKEND_URL` (for example `http://localhost:3002`) to run every worker against one backend that is already running instead.
 
+### Run against carta-controller
+
+The tests can also run against a [carta-controller](https://github.com/CARTAvis/carta-controller) that uses PAM or LDAP sign-in. Set these variables:
+
+| Variable                         | Value                                                                                                         |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `CARTA_BACKEND_URL`              | The controller's address, such as `https://carta.example.org`                                                 |
+| `CARTA_CONTROLLER_USERNAME`      | The user that the tests sign in as                                                                            |
+| `CARTA_CONTROLLER_PASSWORD_FILE` | A file that holds that user's password, and nothing else                                                      |
+| `CARTA_IGNORE_HTTPS_ERRORS`      | `1` if the controller uses a self-signed certificate                                                          |
+| `CARTA_SCRATCH_FOLDER`           | A folder that the backend can write into, as a path from the controller's root folder, such as `/e2e_scratch` |
+| `CARTA_TOP_LEVEL_FOLDER`         | Set it to this checkout, so that test files are found under `/test_data` in the controller's root folder      |
+
+The controller's root folder must hold a copy of this repository's `test_data` folder, named `test_data`. Global setup signs in once, starts the user's backend if it is not running, and saves the session cookie in `playwright/.auth/controller.json`, which git ignores. All workers share that one backend.
+
+When the backend is on another machine, tests that write files save them in `CARTA_SCRATCH_FOLDER`, and tests that need to read or create local files are skipped. Without `CARTA_SCRATCH_FOLDER`, the tests that save files are skipped too.
+
 Open the report with:
 
 ```sh
