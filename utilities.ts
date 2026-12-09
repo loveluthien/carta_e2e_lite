@@ -251,6 +251,30 @@ export async function range(
     await number(control(page, `${kind}-range-to-input`), to);
 }
 
+// Generate is disabled while the spectral profiler streams data, which can
+// start between Playwright's enabled check and the click. A disabled
+// AnchorButton drops the click, so click again until one reaches the button
+// while it is enabled.
+export async function clickGenerate(page: Page) {
+    const button = control(page, 'generate-button');
+    await expect(async () => {
+        await button.evaluate((b) => {
+            (window as any).__generateClicked = undefined;
+            b.addEventListener(
+                'click',
+                () =>
+                    ((window as any).__generateClicked =
+                        b.getAttribute('aria-disabled') !== 'true'),
+                { capture: true, once: true },
+            );
+        });
+        await button.click();
+        expect(
+            await page.evaluate(() => (window as any).__generateClicked),
+        ).toBe(true);
+    }).toPass({ timeout: 10000 });
+}
+
 export async function generate(
     page: Page,
     selected: string[],
@@ -260,7 +284,7 @@ export async function generate(
     const before = await getFrames(page);
     const old = before.map((f) => f.id);
     await selectMoments(page, selected);
-    await control(page, 'generate-button').click();
+    await clickGenerate(page);
     await expect
         .poll(
             async () =>
