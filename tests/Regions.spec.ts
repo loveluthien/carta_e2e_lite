@@ -29,6 +29,35 @@ async function regionRgbCount(page: Page, rgb: [number, number, number]) {
     }, rgb);
 }
 
+async function setCoordinateSystem(page: Page, system: 'WCS' | 'IMG') {
+    await page.getByTestId('viewer-div').hover();
+    await page.getByTestId('overlay-coordinate-button').click();
+    await page
+        .locator('.bp6-popover-content .bp6-menu-item')
+        .filter({ hasText: new RegExp(`^${system}$`) })
+        .click();
+    await expect
+        .poll(() =>
+            page.evaluate(
+                () => (window as any).app.overlaySettings.isImgCoordinates,
+            ),
+        )
+        .toBe(system === 'IMG');
+}
+
+// The Size cell of a Region List row, and whether its text fits without being cut off.
+async function regionListSize(page: Page, rowIndex: number) {
+    return page
+        .getByTestId('region-list-table')
+        .getByTestId(`region-list-table-row-${rowIndex}`)
+        .locator(':scope > .cell')
+        .nth(7)
+        .evaluate((cell) => ({
+            text: (cell as HTMLElement).innerText.replace(/\s*\n\s*/g, ' | '),
+            fits: cell.scrollWidth <= cell.clientWidth,
+        }));
+}
+
 test.describe('Regions', () => {
     test('Rectangle name and style edits update the viewer and profiler; invalid edits and locked deletion are rejected', async ({
         page,
@@ -348,7 +377,20 @@ test.describe('Regions', () => {
         await expect
             .poll(() => regionRgbCount(page, [46, 230, 214]))
             .toBeGreaterThan(0);
+        // The annulus Size cell shows both the outer and inner axes in full.
+        const worldAxis = String.raw`\d+\.\d{4}"`;
+        await expect
+            .poll(() => regionListSize(page, 8))
+            .toEqual({
+                text: expect.stringMatching(
+                    new RegExp(
+                        `^${worldAxis} / ${worldAxis} \\| ${worldAxis} / ${worldAxis}$`,
+                    ),
+                ),
+                fits: true,
+            });
         await expect(list).toHaveScreenshot('all-region-shapes-list.png');
+
         await expect(page.getByTestId('viewer-div')).toHaveScreenshot(
             'all-region-shapes-viewer.png',
         );
@@ -419,6 +461,34 @@ test.describe('Regions', () => {
                 maxDiffPixelRatio: 0.02,
             },
         );
+
+        // In image coordinates, the center and the size are both in pixels.
+        await carta.closeWidget('spectral-profiler');
+        const listHeader = page.locator('.region-list-widget .row-header');
+        await setCoordinateSystem(page, 'IMG');
+        await expect(listHeader).toContainText('Pixel Center');
+        await expect(listHeader).toContainText('Size (px)');
+        const annulusPixels = await page.evaluate(() => {
+            const r = (window as any).app.activeFrame.regionSet.regions.find(
+                (item: any) => item.regionId === 7,
+            );
+            return {
+                center: `(${r.center.x.toFixed(1)}, ${r.center.y.toFixed(1)})`,
+                size: `${r.size.x.toFixed(1)} / ${r.innerSize.x.toFixed(1)} | ${r.size.y.toFixed(1)} / ${r.innerSize.y.toFixed(1)}`,
+            };
+        });
+        await expect(list.getByTestId('region-list-table-row-8')).toContainText(
+            annulusPixels.center,
+        );
+        await expect
+            .poll(() => regionListSize(page, 8))
+            .toEqual({ text: annulusPixels.size, fits: true });
+        await expect
+            .poll(async () => (await regionListSize(page, 4)).text)
+            .toMatch(/^\(\d+\.\d, \d+\.\d\)$/);
+        await setCoordinateSystem(page, 'WCS');
+        await expect(listHeader).toContainText('Center');
+        await expect(listHeader).not.toContainText('Size (px)');
     });
 
     test('Region list actions control regions and open import/export flows', async ({
@@ -1024,6 +1094,12 @@ test.describe('Regions', () => {
         await expect(page.getByTestId('viewer-div')).toHaveScreenshot(
             'all-annotations-styled.png',
         );
+        await expect
+            .poll(() => regionListSize(page, annotationTypes.length + 1))
+            .toMatchObject({
+                text: expect.stringContaining(' / '),
+                fits: true,
+            });
         await expect(list).toHaveScreenshot('all-annotations-list.png');
 
         // Exercise the annotation dialog's lock and visibility actions on the ruler.
@@ -1653,6 +1729,30 @@ test.describe('Regions', () => {
                 .toEqual({ x: 10, y: 6 });
         }
 
+        // A valid world axis converts to pixels with the image's pixel scale, and the inner axes keep their ratio.
+        const pixelScale = await page.evaluate(
+            () => (window as any).app.activeFrame.pixelUnitSizeArcsec,
+        );
+        expect(pixelScale.x).toBeCloseTo(pixelScale.y, 6);
+        await setField('annulus-outer-major-input', '2"');
+        await expect
+            .poll(async () => (await region())?.size.x)
+            .toBeCloseTo(2 / pixelScale.x, 3);
+        const wcsEdited = await region();
+        expect(wcsEdited.size.y).toBe(12);
+        expect(wcsEdited.innerSize.x).toBeCloseTo(wcsEdited.size.x / 2, 6);
+        expect(wcsEdited.innerSize.y).toBeCloseTo(6, 6);
+        await expect(
+            dialog.getByTestId('annulus-outer-major-input'),
+        ).toHaveValue(/^2(\.0+)?"$/);
+        await dialog.getByRole('radiogroup').getByText('Image').click();
+        await setField('annulus-outer-major-input', '20');
+        await setField('annulus-inner-major-input', '10');
+        await expect.poll(region).toMatchObject({
+            size: { x: 20, y: 12 },
+            innerSize: { x: 10, y: 6 },
+        });
+
         await dialog.getByTestId('region-dialog-styling-tab-title').click();
         await dialog.locator('.color-swatch-button').click();
         await page.getByTitle('#FFFFFF').click();
@@ -2267,6 +2367,11 @@ test.describe('Regions', () => {
                 ],
                 25,
             );
+            // The two ellipses trace the annulus edges and cover its lines. A colour of its own and a
+            // wider line show that the annulus itself is drawn.
+            const annulus = rs.regions.find((r: any) => r.regionType === 5);
+            annulus.setColor('#ff00ff');
+            annulus.setLineWidth(8);
         });
         await expect
             .poll(() =>
@@ -2292,6 +2397,9 @@ test.describe('Regions', () => {
             .toBe('matching-cube.fits');
         await expect
             .poll(() => regionRgbCount(page, [46, 230, 214]))
+            .toBeGreaterThan(0);
+        await expect
+            .poll(() => regionRgbCount(page, [255, 0, 255]))
             .toBeGreaterThan(0);
         await expect(
             page.getByTestId('viewer-div').locator('.image-ratio-popup'),
@@ -2358,6 +2466,68 @@ test.describe('Regions', () => {
         ).toBeLessThan(1e-6);
 
         const cubeAnn = await readStats('0', '1', matchedIn.Sum);
+
+        // Unmatching copies the regions to matching-cube.fits. The annulus keeps the geometry of the
+        // ellipses drawn on its outer and inner edges, which take the same transform.
+        await carta.selectMenuItem('Widgets', [
+            'Info Panels',
+            'Image List Widget',
+        ]);
+        const unmatchList = page
+            .locator('[data-testid^="layer-list-"][data-testid$="-content"]')
+            .filter({ has: page.locator('.layer-list-widget') })
+            .last();
+        await unmatchList.getByTestId('image-list-1-image-name').click();
+        await unmatchList.getByTestId('image-list-0-matching-xy').click();
+        await expect
+            .poll(() =>
+                page.evaluate(
+                    () =>
+                        (window as any).app.frames[1].spatialReference
+                            ?.filename ?? null,
+                ),
+            )
+            .toBeNull();
+        await carta.closeWidget('layer-list');
+        const copied = await page.evaluate(() =>
+            (window as any).app.frames[1].frameRegionSet.regions
+                .filter((r: any) => r.regionType === 4 || r.regionType === 5)
+                .map((r: any) => ({
+                    type: r.regionType,
+                    isValid: r.isValid,
+                    center: { x: r.center.x, y: r.center.y },
+                    size: { x: r.size.x, y: r.size.y },
+                    innerSize: r.innerSize
+                        ? { x: r.innerSize.x, y: r.innerSize.y }
+                        : null,
+                    rotation: r.rotation,
+                })),
+        );
+        const copiedAnnulus = copied.find((r: any) => r.type === 5);
+        const [copiedInner, copiedOuter] = copied
+            .filter((r: any) => r.type === 4)
+            .sort((a: any, b: any) => a.size.x - b.size.x);
+        expect(copiedAnnulus.isValid).toBe(true);
+        // matching-cube.fits is shifted by about two pixels in x.
+        expect(Math.abs(copiedAnnulus.center.x - 8)).toBeGreaterThan(1);
+        for (const axis of ['x', 'y'] as const) {
+            expect(copiedAnnulus.center[axis]).toBeCloseTo(
+                copiedOuter.center[axis],
+                3,
+            );
+            expect(copiedAnnulus.size[axis]).toBeCloseTo(
+                copiedOuter.size[axis],
+                3,
+            );
+            expect(copiedAnnulus.innerSize[axis]).toBeCloseTo(
+                copiedInner.size[axis],
+                3,
+            );
+        }
+        expect(copiedAnnulus.rotation).toBeCloseTo(copiedOuter.rotation, 1);
+        await expect
+            .poll(() => regionRgbCount(page, [255, 0, 255]))
+            .toBeGreaterThan(0);
 
         await page.locator('#SpectralProfilerButton').click();
         await page
@@ -2496,15 +2666,15 @@ test.describe('Regions', () => {
                         (item: any) => item.regionId === 1,
                     );
                     return (
-                        r &&
-                        r.isValid &&
-                        r.innerSize.x > 2.5 &&
-                        r.innerSize.x < r.size.x &&
-                        r.innerSize.y < r.size.y
+                        r?.isValid && {
+                            x: Number(r.innerSize.x.toFixed(6)),
+                            y: Number(r.innerSize.y.toFixed(6)),
+                        }
                     );
                 }),
             )
-            .toBe(true);
+            // Dragged past the outer edge, the inner axes stop at 0.999 of the outer axes (5, 3).
+            .toEqual({ x: 4.995, y: 2.997 });
 
         // Restore comfortable ring width before dragging the ring body to translate the annulus.
         await page.evaluate(() => {
@@ -2585,6 +2755,271 @@ test.describe('Regions', () => {
         );
         expect(centerAfterMove.x).toBeGreaterThan(stateBeforeMove.center.x);
         expect(centerAfterMove.y).toBeGreaterThan(stateBeforeMove.center.y);
+
+        const annulusState = () =>
+            page.evaluate(() => {
+                const r = (
+                    window as any
+                ).app.activeFrame.regionSet.regions.find(
+                    (item: any) => item.regionId === 1,
+                );
+                return {
+                    isValid: r.isValid,
+                    size: { x: r.size.x, y: r.size.y },
+                    innerSize: { x: r.innerSize.x, y: r.innerSize.y },
+                    rotation: r.rotation,
+                };
+            });
+
+        // Dragging the top-right corner resizes the outer ellipse; the inner axes keep half of it.
+        const corner = await page.evaluate(() => {
+            const frame = (window as any).app.activeFrame;
+            const r = frame.regionSet.regions.find(
+                (item: any) => item.regionId === 1,
+            );
+            const rect = document
+                .querySelector('.region-stage > .konvajs-content > canvas')!
+                .getBoundingClientRect();
+            const fv =
+                frame.requiredFrameViewForRegionRender ||
+                frame.currentFrameView;
+            const toScreen = (ix: number, iy: number) => ({
+                x:
+                    rect.left +
+                    ((ix - fv.xMin) / (fv.xMax - fv.xMin)) * rect.width,
+                y:
+                    rect.top +
+                    ((fv.yMax - iy) / (fv.yMax - fv.yMin)) * rect.height,
+            });
+            return {
+                topRight: toScreen(
+                    r.center.x + r.size.y,
+                    r.center.y + r.size.x,
+                ),
+                top: toScreen(r.center.x, r.center.y + r.size.x),
+            };
+        });
+        const beforeCorner = await annulusState();
+        await page.mouse.move(corner.topRight.x, corner.topRight.y);
+        await page.mouse.down();
+        await page.mouse.move(corner.topRight.x + 30, corner.topRight.y - 30, {
+            steps: 8,
+        });
+        await page.mouse.up();
+        await expect
+            .poll(async () => (await annulusState()).size.x)
+            .toBeGreaterThan(beforeCorner.size.x);
+        const afterCorner = await annulusState();
+        expect(afterCorner.isValid).toBe(true);
+        expect(afterCorner.size.y).toBeGreaterThan(beforeCorner.size.y);
+        expect(afterCorner.innerSize.x / afterCorner.size.x).toBeCloseTo(
+            0.5,
+            6,
+        );
+        expect(afterCorner.innerSize.y / afterCorner.size.y).toBeCloseTo(
+            0.5,
+            6,
+        );
+        expect(afterCorner.rotation).toBe(0);
+
+        // Dragging the rotator, 15 px above the top anchor, turns the annulus without resizing it.
+        const top = await page.evaluate(() => {
+            const frame = (window as any).app.activeFrame;
+            const r = frame.regionSet.regions.find(
+                (item: any) => item.regionId === 1,
+            );
+            const rect = document
+                .querySelector('.region-stage > .konvajs-content > canvas')!
+                .getBoundingClientRect();
+            const fv =
+                frame.requiredFrameViewForRegionRender ||
+                frame.currentFrameView;
+            return {
+                center: {
+                    x:
+                        rect.left +
+                        ((r.center.x - fv.xMin) / (fv.xMax - fv.xMin)) *
+                            rect.width,
+                    y:
+                        rect.top +
+                        ((fv.yMax - r.center.y) / (fv.yMax - fv.yMin)) *
+                            rect.height,
+                },
+                top: {
+                    x:
+                        rect.left +
+                        ((r.center.x - fv.xMin) / (fv.xMax - fv.xMin)) *
+                            rect.width,
+                    y:
+                        rect.top +
+                        ((fv.yMax - (r.center.y + r.size.x)) /
+                            (fv.yMax - fv.yMin)) *
+                            rect.height,
+                },
+            };
+        });
+        const rotator = { x: top.top.x, y: top.top.y - 15 };
+        const radius = top.center.y - rotator.y;
+        await page.mouse.move(rotator.x, rotator.y);
+        await page.mouse.down();
+        await page.mouse.move(top.center.x + radius, top.center.y, {
+            steps: 8,
+        });
+        await page.mouse.up();
+        await expect
+            .poll(async () => Math.abs((await annulusState()).rotation))
+            .toBeGreaterThan(30);
+        const afterRotation = await annulusState();
+        expect(afterRotation.isValid).toBe(true);
+        expect(afterRotation.size).toEqual(afterCorner.size);
+        expect(afterRotation.innerSize).toEqual(afterCorner.innerSize);
+    });
+
+    test('A workspace restores annulus regions and annotations, and leaves out a region the backend refused', async ({
+        page,
+    }) => {
+        test.setTimeout(60_000);
+        page.setDefaultTimeout(10_000);
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.loadImage('HD163296_13CO_2-1_subimage.fits');
+        const name = `e2e-annulus-${test.info().workerIndex}-${Date.now()}`;
+        const workspaceDialog = (mode: 'Save' | 'Open') =>
+            page.getByRole('dialog', {
+                name: `${mode} Workspace`,
+                exact: true,
+            });
+        const savedRegions = () =>
+            page.evaluate(() =>
+                (window as any).app.activeFrame.regionSet.regions
+                    .filter((r: any) => r.regionId !== 0)
+                    .map((r: any) => ({
+                        idSaved: r.regionId > 0,
+                        type: r.regionType,
+                        name: r.name,
+                        color: r.color,
+                        rotation: r.rotation,
+                        points: r.controlPoints.map((p: any) => ({
+                            x: p.x,
+                            y: p.y,
+                        })),
+                    }))
+                    .sort((a: any, b: any) => a.type - b.type),
+            );
+        const expected = [
+            {
+                idSaved: true,
+                type: 5,
+                name: 'Saved ring',
+                color: '#ff00ff',
+                rotation: 35,
+                points: [
+                    { x: 45, y: 45 },
+                    { x: 12, y: 20 },
+                    { x: 6, y: 10 },
+                ],
+            },
+            {
+                idSaved: true,
+                type: 17,
+                name: 'Saved annotation ring',
+                color: '#00ff00',
+                rotation: 20,
+                points: [
+                    { x: 70, y: 25 },
+                    { x: 6, y: 9 },
+                    { x: 2, y: 3 },
+                ],
+            },
+        ];
+
+        try {
+            await page.evaluate(() => {
+                const rs = (window as any).app.activeFrame.regionSet;
+                const region = rs.addAnnulusRegion(
+                    { x: 45, y: 45 },
+                    20,
+                    12,
+                    10,
+                    6,
+                );
+                region.setName('Saved ring');
+                region.setColor('#ff00ff');
+                region.setRotation(35);
+                const annotation = rs.addAnnAnnulusRegion(
+                    { x: 70, y: 25 },
+                    9,
+                    6,
+                    3,
+                    2,
+                );
+                annotation.setName('Saved annotation ring');
+                annotation.setColor('#00ff00');
+                annotation.setRotation(20);
+                // The backend refuses an ellipse with a negative axis, so the region keeps a temporary ID.
+                rs.addEllipticalRegion({ x: 30, y: 30 }, -5, 3);
+            });
+            await expect
+                .poll(async () =>
+                    (await savedRegions()).map((r: any) => [r.type, r.idSaved]),
+                )
+                .toEqual([
+                    [4, false],
+                    [5, true],
+                    [17, true],
+                ]);
+            await expect
+                .poll(() => regionRgbCount(page, [255, 0, 255]))
+                .toBeGreaterThan(0);
+
+            await carta.selectMenuItem('File', 'Save Workspace');
+            await expect(workspaceDialog('Save')).toBeVisible();
+            await workspaceDialog('Save')
+                .getByPlaceholder('Enter workspace name')
+                .fill(name);
+            await workspaceDialog('Save')
+                .getByRole('button', { name: 'Save', exact: true })
+                .click();
+            await expect(
+                page.getByText('Workspace saved', { exact: true }),
+            ).toBeVisible();
+
+            await carta.goto();
+            await carta.selectMenuItem('File', 'Open Workspace');
+            await expect(workspaceDialog('Open')).toBeVisible();
+            await workspaceDialog('Open')
+                .getByPlaceholder('Enter workspace name')
+                .fill(name);
+            await workspaceDialog('Open')
+                .getByRole('button', { name: 'Open', exact: true })
+                .click();
+            await expect(workspaceDialog('Open')).toBeHidden();
+            await expect
+                .poll(() =>
+                    page.evaluate(
+                        () =>
+                            !(window as any).app.isLoadingWorkspace &&
+                            (window as any).app.activeFrame?.frameInfo.fileInfo
+                                .name,
+                    ),
+                )
+                .toBe('HD163296_13CO_2-1_subimage.fits');
+            await expect.poll(savedRegions).toEqual(expected);
+            await expect
+                .poll(() => regionRgbCount(page, [255, 0, 255]))
+                .toBeGreaterThan(0);
+            await expect
+                .poll(() => regionRgbCount(page, [0, 255, 0]))
+                .toBeGreaterThan(0);
+        } finally {
+            await page
+                .evaluate(
+                    (name) =>
+                        (window as any).app?.apiService?.clearWorkspace(name),
+                    name,
+                )
+                .catch(() => undefined);
+        }
     });
 });
 

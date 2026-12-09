@@ -1,6 +1,6 @@
 # CARTA E2E test plans
 
-This directory maps every currently collected Playwright test to its action and expected result. The collector reports **368 cases in 32 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
+This directory maps every currently collected Playwright test to its action and expected result. The collector reports **369 cases in 32 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
 
 ## Shared execution plan
 
@@ -63,7 +63,7 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [Profilers](./Profilers.md)                   |    28 | Spatial and spectral profiles, formatting, smoothing, matching and viewer connection.                                                                                                           |
 | [PVImage](./PVImage.md)                       |    25 | PV generator validation, output, preview and cancellation.                                                                                                                                      |
 | [RegionFiles](./RegionFiles.md)               |     9 | CASA-viewer, hand-written and ds9 region dialects, region-dialog sky systems, keyboard point editing (two expected failures).                                                                   |
-| [Regions](./Regions.md)                       |    13 | All regions and annotations, group styling, CRTF/DS9 files, matching, Region List and profiler interactions.                                                                                    |
+| [Regions](./Regions.md)                       |    14 | All regions and annotations, group styling, CRTF/DS9 files, matching, Region List and profiler interactions.                                                                                    |
 | [RegionsAndCatalogs](./RegionsAndCatalogs.md) |     7 | Exported CRTF/ds9 file text in world and pixel coordinates, multi-region editing, FITS catalogs, catalog columns and marker sizes, TXT exports.                                                 |
 | [Snippets](./Snippets.md)                     |     6 | Code Snippets workflows that create or modify image products.                                                                                                                                   |
 | [Statistics](./Statistics.md)                 |     4 | Statistics for regions across images and Stokes planes, computed polarization components and recomputation.                                                                                     |
