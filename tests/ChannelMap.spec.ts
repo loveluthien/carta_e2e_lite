@@ -129,6 +129,75 @@ async function panelPixels(page: Page) {
         });
 }
 
+const imageList = (page: Page) => page.locator('.layer-list-widget').last();
+// The Layers column's raster toggles, not the Matching column's R buttons.
+const rasterButtons = (page: Page) =>
+    imageList(page)
+        .locator('a.bp6-button:not([data-testid])')
+        .filter({ hasText: /^R$/ });
+const blendConfig = (page: Page) =>
+    page.locator('.color-blending-config').last();
+
+// Load images, match each to the first one through the Image List, and give
+// each a black-to-color linear colormap with its own maximum.
+async function openBlend(
+    page: Page,
+    files: string[],
+    layers: [string, number][],
+    spectral = true,
+) {
+    const carta = new PlaywrightDevPage(page);
+    await carta.goto();
+    await carta.loadImage(files[0]);
+    for (const file of files.slice(1)) {
+        await carta.loadImage(file, true);
+    }
+    for (let row = 1; row < files.length; row++) {
+        await imageList(page)
+            .getByTestId(`image-list-${row}-matching-xy`)
+            .click();
+        if (spectral) {
+            await imageList(page)
+                .getByTestId(`image-list-${row}-matching-z`)
+                .click();
+        }
+    }
+    await page.evaluate((layers) => {
+        const app = (window as any).app;
+        app.preferenceStore.preferences.set('pixelGridVisible', false);
+        layers.forEach(([hex, max], index) => {
+            const config = app.frames[index].renderConfig;
+            config.setColorMap('custom');
+            config.setCustomHexStart('#000000');
+            config.setCustomHexEnd(hex);
+            config.setScaling(0);
+            config.setCustomScale(0, max);
+        });
+    }, layers);
+    await carta.selectMenuItem('File', 'Multi-Color Blending');
+    await expect(page.getByTestId('image-view-header-title')).toContainText(
+        'Color Blending 1',
+    );
+    await carta.selectMenuItem('Widgets', 'Channel Map Control');
+    await toggle(page, 'Enable channel map mode');
+    await expect(labels(page)).toHaveCount(4);
+    await toggle(page, 'Show channel string');
+    return carta;
+}
+
+// Wait until every requested tile has arrived, then read the four panels.
+async function settledPanels(page: Page) {
+    await expect
+        .poll(() =>
+            page.evaluate(() => (window as any).app.tileService.remainingTiles),
+        )
+        .toBe(0);
+    return panelPixels(page);
+}
+
+const near = (a: number, b: number, tolerance = 2) =>
+    Math.abs(a - b) <= tolerance;
+
 test.describe('Channel Map Widget', () => {
     test.setTimeout(90000);
     test.beforeEach(async ({ page }) => page.setDefaultTimeout(10000));
@@ -605,40 +674,18 @@ test.describe('Channel Map Widget', () => {
     test('Renders each color blending layer in every panel', async ({
         page,
     }) => {
-        const carta = new PlaywrightDevPage(page);
-        await carta.goto();
-        await carta.loadImage('cube.fits');
         // stokes.Q.fits has the cube's grid and twice its values.
-        await carta.loadImage('stokes.Q.fits', true);
-        await page.evaluate(() => {
-            const app = (window as any).app;
-            app.frames[1].setSpatialReference(app.frames[0]);
-            app.frames[1].setSpectralReference(app.frames[0]);
-            app.preferenceStore.preferences.set('pixelGridVisible', false);
-            // Red for the cube, green for twice the cube, on matching scales.
+        const carta = await openBlend(
+            page,
+            ['cube.fits', 'stokes.Q.fits'],
             [
                 ['#ff0000', 16],
                 ['#00ff00', 32],
-            ].forEach(([hex, max], index) => {
-                const config = app.frames[index].renderConfig;
-                config.setColorMap('custom');
-                config.setCustomHexStart('#000000');
-                config.setCustomHexEnd(hex);
-                config.setScaling(0);
-                config.setCustomScale(0, max);
-            });
-        });
-        await carta.selectMenuItem('File', 'Multi-Color Blending');
-        await expect(page.getByTestId('image-view-header-title')).toContainText(
-            'Color Blending 1',
+            ],
         );
-        await carta.selectMenuItem('Widgets', 'Channel Map Control');
-        await toggle(page, 'Enable channel map mode');
         await expect(page.getByTestId('viewer-div')).not.toContainText(
             'Not supported',
         );
-        await expect(labels(page)).toHaveCount(4);
-        await toggle(page, 'Show channel string');
         await expect(labels(page)).toHaveText(['0', '1', '2', '3']);
         await carta.closeWidget('channel-map-control');
         await page.mouse.move(0, 0);
@@ -648,14 +695,11 @@ test.describe('Channel Map Widget', () => {
             a[0] > b[0] && a[1] > b[1];
         await expect
             .poll(async () => {
-                const pixels = await panelPixels(page);
+                const pixels = await settledPanels(page);
                 return (
                     pixels.every(
                         ([r, g, b, a]) =>
-                            r > 0 &&
-                            Math.abs(r - g) <= 2 &&
-                            b === 0 &&
-                            a === 255,
+                            r > 0 && near(r, g) && b === 0 && a === 255,
                     ) &&
                     brighter(pixels[1], pixels[0]) &&
                     brighter(pixels[2], pixels[1]) &&
@@ -664,16 +708,281 @@ test.describe('Channel Map Widget', () => {
             })
             .toBe(true);
         const blended = await panelPixels(page);
-        await expect(page.getByTestId('viewer-div')).toHaveScreenshot(
+        await expect(page.locator('#raster-canvas')).toHaveScreenshot(
             'ChannelMap-ColorBlending.png',
         );
 
-        // Hiding the green layer leaves only the red layer.
-        await page.evaluate(() =>
-            (window as any).app.frames[1].renderConfig.setVisible(false),
-        );
+        // Hiding the green layer in the Image List leaves only the red layer.
+        await rasterButtons(page).nth(1).click();
         await expect
             .poll(() => panelPixels(page))
             .toEqual(blended.map(([r]) => [r, 0, 0, 255]));
+        await rasterButtons(page).nth(1).click();
+        await expect.poll(() => panelPixels(page)).toEqual(blended);
+
+        // Half alpha on the green layer halves its contribution.
+        const alpha = blendConfig(page).locator('.alpha-input input').nth(1);
+        await alpha.fill('0.5');
+        await alpha.press('Enter');
+        await expect
+            .poll(async () =>
+                (await panelPixels(page)).every(([r, g]) => near(g, r / 2, 3)),
+            )
+            .toBe(true);
+        await alpha.fill('1');
+        await alpha.press('Enter');
+        await expect.poll(() => panelPixels(page)).toEqual(blended);
+
+        // A blue colormap on the second layer moves its share to blue.
+        await page.evaluate(() =>
+            (window as any).app.frames[1].renderConfig.setCustomHexEnd(
+                '#0000ff',
+            ),
+        );
+        await expect
+            .poll(() => panelPixels(page))
+            .toEqual(
+                blended.map(([r]) => [r, 0, expect.closeTo(r, -0.5), 255]),
+            );
+
+        // Hiding the whole blend raster empties every panel.
+        await rasterButtons(page).nth(2).click();
+        await expect(page.locator('#raster-canvas')).toHaveCount(0);
+        await rasterButtons(page).nth(2).click();
+        await expect.poll(() => panelPixels(page)).not.toEqual(blended);
+
+        // The next page shows channels 1 to 4; channel 4 saturates both layers.
+        await carta.selectMenuItem('Widgets', 'Channel Map Control');
+        await setNumber(startChannel(page), 1);
+        await expect(labels(page)).toHaveText(['1', '2', '3', '4']);
+        await carta.closeWidget('channel-map-control');
+        await page.mouse.move(0, 0);
+        await expect
+            .poll(async () => {
+                const pixels = await settledPanels(page);
+                return (
+                    pixels.every(([r, , b]) => r > 0 && near(r, b)) &&
+                    near(pixels[0][0], blended[1][0]) &&
+                    pixels[3][0] === 255 &&
+                    pixels[3][2] === 255
+                );
+            })
+            .toBe(true);
+
+        // Leaving the channel map returns to the blended single view.
+        await page.getByTestId('image-view-header-channel-map-button').click();
+        await expect(labels(page)).toHaveCount(0);
+        const center = () =>
+            page
+                .locator('#raster-canvas')
+                .evaluate((canvas: HTMLCanvasElement) =>
+                    Array.from(
+                        canvas
+                            .getContext('2d')!
+                            .getImageData(
+                                Math.floor(canvas.width / 2),
+                                Math.floor(canvas.height * 0.45),
+                                1,
+                                1,
+                            ).data,
+                    ),
+                );
+        await expect
+            .poll(async () => {
+                const [r, g, b] = await center();
+                return r > 0 && g === 0 && near(r, b);
+            })
+            .toBe(true);
+        const before = await center();
+        await page.getByTestId('animator-0-header-title').click();
+        await page.getByTestId('animator-next-button').click();
+        await expect
+            .poll(async () => (await center())[0])
+            .toBeGreaterThan(before[0]);
+    });
+
+    test('Leaves panels without a matched channel empty and repeats an unmatched layer', async ({
+        page,
+    }) => {
+        // matching-cube.fits is shifted two channels along the spectral axis.
+        const carta = await openBlend(
+            page,
+            ['cube.fits', 'matching-cube.fits'],
+            [
+                ['#ff0000', 16],
+                ['#00ff00', 16],
+            ],
+        );
+        await carta.closeWidget('channel-map-control');
+        await page.mouse.move(0, 0);
+        const cells = await page.evaluate(() => {
+            const map = (window as any).app.channelMapStore;
+            return map.displayedFrames.map((frame: any) =>
+                map.getChannelsForFrame(frame),
+            );
+        });
+        expect(cells[0]).toEqual([0, 1, 2, 3]);
+        await expect
+            .poll(async () =>
+                (await settledPanels(page)).map(
+                    ([r, g], i) =>
+                        r > 0 && (cells[1][i] === null ? g === 0 : g > 0),
+                ),
+            )
+            .toEqual([true, true, true, true]);
+        expect(
+            cells[1].filter((c: number | null) => c === null).length,
+        ).toBeGreaterThan(0);
+
+        // Without spectral matching the layer shows its own channel everywhere.
+        await imageList(page).getByTestId('image-list-1-matching-z').click();
+        await expect
+            .poll(async () => {
+                const pixels = await settledPanels(page);
+                return (
+                    pixels.every(([, g]) => g > 0 && near(g, pixels[0][1])) &&
+                    pixels[3][0] > pixels[0][0]
+                );
+            })
+            .toBe(true);
+    });
+
+    test('Adds and removes blend layers while the channel map is shown', async ({
+        page,
+    }) => {
+        // Q and U have the cube's grid at twice and three times its values.
+        const carta = await openBlend(
+            page,
+            ['cube.fits', 'stokes.Q.fits', 'stokes.U.fits'],
+            [
+                ['#ff0000', 16],
+                ['#00ff00', 32],
+                ['#0000ff', 48],
+            ],
+        );
+        await carta.closeWidget('channel-map-control');
+        await page.mouse.move(0, 0);
+        const allLayers = async () =>
+            (await settledPanels(page)).every(
+                ([r, g, b]) => r > 0 && near(r, g) && near(r, b),
+            );
+        await expect.poll(allLayers).toBe(true);
+
+        // Remove the U layer from the blend.
+        await blendConfig(page)
+            .getByRole('button')
+            .filter({ has: page.locator('[data-icon="small-cross"]') })
+            .last()
+            .click();
+        await expect
+            .poll(async () =>
+                (await settledPanels(page)).every(
+                    ([r, g, b]) => r > 0 && near(r, g) && b === 0,
+                ),
+            )
+            .toBe(true);
+
+        // Add it back.
+        await blendConfig(page)
+            .getByRole('button', { name: /Add layer/ })
+            .click();
+        await page.getByRole('menuitem', { name: 'stokes.U.fits' }).click();
+        await expect.poll(allLayers).toBe(true);
+    });
+
+    test('Keeps the previous image while the tiles of a new channel load', async ({
+        page,
+    }) => {
+        // Hold back tile data and sync messages from the backend.
+        let hold = false;
+        const held: Array<() => void> = [];
+        await page.routeWebSocket(
+            (url) => url.port === (process.env.CARTA_PORT ?? '3102'),
+            (ws) => {
+                const server = ws.connectToServer();
+                ws.onMessage((message) => server.send(message));
+                server.onMessage((message) => {
+                    // CARTA EventType: RASTER_TILE_DATA=32, RASTER_TILE_SYNC=49.
+                    const event =
+                        Buffer.isBuffer(message) && message.length >= 8
+                            ? message.readUInt16LE(0)
+                            : undefined;
+                    if (hold && (event === 32 || event === 49)) {
+                        held.push(() => ws.send(message));
+                        return;
+                    }
+                    ws.send(message);
+                });
+            },
+        );
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.loadImage('cube.fits');
+        await carta.loadImage('stokes.Q.fits', true);
+        await imageList(page).getByTestId('image-list-1-matching-xy').click();
+        await imageList(page).getByTestId('image-list-1-matching-z').click();
+        await page.evaluate(() => {
+            const app = (window as any).app;
+            app.preferenceStore.preferences.set('pixelGridVisible', false);
+            app.frames.forEach((frame: any, index: number) => {
+                frame.renderConfig.setColorMap('gray');
+                frame.renderConfig.setScaling(0);
+                frame.renderConfig.setCustomScale(0, 16 * (index + 1));
+            });
+            app.widgetsStore.setImageMultiPanelEnabled(true);
+        });
+        const canvases = page.locator('#raster-canvas');
+        await expect(canvases).toHaveCount(2);
+        const centers = () =>
+            canvases.evaluateAll((list: HTMLCanvasElement[]) =>
+                list.map((canvas) =>
+                    Array.from(
+                        canvas
+                            .getContext('2d')!
+                            .getImageData(
+                                Math.floor(canvas.width / 2),
+                                Math.floor(canvas.height * 0.45),
+                                1,
+                                1,
+                            ).data,
+                    ),
+                ),
+            );
+        await expect
+            .poll(async () =>
+                (await centers()).every(([v, , , a]) => v > 0 && a === 255),
+            )
+            .toBe(true);
+        const before = await centers();
+
+        hold = true;
+        await page.getByTestId('animator-0-header-title').click();
+        await page.getByTestId('animator-next-button').click();
+        await expect
+            .poll(() =>
+                page.evaluate(() =>
+                    (window as any).app.frames.map(
+                        (frame: any) => frame.requiredChannel,
+                    ),
+                ),
+            )
+            .toEqual([1, 1]);
+        // Redraw both panels while their new tiles are held back.
+        await page.evaluate(() =>
+            (window as any).app.frames.forEach((frame: any) =>
+                frame.renderConfig.setGamma(1.0001),
+            ),
+        );
+        await page.waitForTimeout(500);
+        expect(held.length).toBeGreaterThan(0);
+        expect(await centers()).toEqual(before);
+
+        hold = false;
+        held.splice(0).forEach((send) => send());
+        await expect
+            .poll(async () =>
+                (await centers()).every(([v], i) => v > before[i][0]),
+            )
+            .toBe(true);
     });
 });
