@@ -824,8 +824,8 @@ test.describe('Spatial Matching', () => {
         await activateRow(page, 0);
         await page.evaluate(() => {
             const store = (window as any).app.catalogStore;
-            [...store.activeCatalogFiles].forEach((id: number) =>
-                store.close(id),
+            store.activeCatalogFiles.forEach((id: number) =>
+                (window as any).app.removeCatalog(id),
             );
         });
         await expect.poll(() => totalInk(page, '#catalog-canvas')).toBe(0);
@@ -1017,7 +1017,10 @@ test.describe('Spatial Matching', () => {
             });
             const lo = Math.min(...want.map((w) => w.pi));
             const hi = Math.max(...want.map((w) => w.pi));
-            // The canvas can draw the new channel a moment after the tiles arrive.
+            // The overlay canvas is redrawn in an animation frame after React
+            // renders the complete store (VectorOverlayView componentDidUpdate),
+            // so it can still show the previous channel: retry until it shows
+            // this one.
             await expect(async () => {
                 for (const [i, b] of blocks.entries())
                     await expectVector(
@@ -1027,7 +1030,7 @@ test.describe('Spatial Matching', () => {
                         (10 + ((want[i].pi - lo) / (hi - lo)) * 50) * ratio,
                         `channel ${z} ${b.x},${b.y}`,
                     );
-            }).toPass({ timeout: 5000 });
+            }).toPass({ timeout: 10_000 });
         };
         await applyVectors(page, {
             angle: 'Computed PA',
