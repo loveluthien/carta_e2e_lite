@@ -1,4 +1,4 @@
-import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
+import { expect, test, type Page, type WebSocketRoute } from '../fixtures';
 import {
     activate,
     checkMap,
@@ -22,9 +22,10 @@ async function connectionFault(page: Page) {
     let attempts = 0;
     let resumes = 0;
     let held = 0;
-    let heldMapCompletions = 0;
+    let heldMapTiles = 0;
     await page.routeWebSocket(
-        (url) => url.port === (process.env.CARTA_PORT ?? '3102'),
+        // The page's only WebSocket goes to this worker's backend.
+        (url) => url.hostname === 'localhost',
         (ws) => {
             attempts++;
             if (blocked) {
@@ -47,14 +48,14 @@ async function connectionFault(page: Page) {
                 server.send(message);
             });
             server.onMessage((message) => {
-                // CARTA EventType: CHANNEL_MAP_FLOW_CONTROL=90.
+                // CARTA EventType: RASTER_TILE_DATA=32.
                 if (
                     holdChannelMap &&
                     Buffer.isBuffer(message) &&
                     message.length >= 8 &&
-                    message.readUInt16LE(0) === 90
+                    message.readUInt16LE(0) === 32
                 ) {
-                    heldMapCompletions++;
+                    heldMapTiles++;
                     return;
                 }
                 ws.send(message);
@@ -78,7 +79,7 @@ async function connectionFault(page: Page) {
         attempts: () => attempts,
         resumes: () => resumes,
         held: () => held,
-        heldMapCompletions: () => heldMapCompletions,
+        heldMapTiles: () => heldMapTiles,
     };
 }
 
@@ -260,7 +261,7 @@ test.describe('Backend Connection', () => {
         fault.holdChannelMap(true);
         await mapMode.click();
         await expect(panels).toHaveCount(4);
-        await expect.poll(fault.heldMapCompletions).toBe(1);
+        await expect.poll(fault.heldMapTiles).toBeGreaterThan(0);
         await expect(loading).toBeVisible();
         await expect.poll(async () => (await panelPixels())[3][3]).toBe(0);
 

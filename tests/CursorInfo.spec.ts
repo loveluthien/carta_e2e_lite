@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from '../fixtures';
 import { LayoutName, PlaywrightDevPage } from '../utilities';
 
 async function moveCursorToPixel(page: Page, x: number, y: number) {
@@ -101,9 +101,11 @@ test.describe('Cursor Info Widget', () => {
             'Image: 8 px, 1.5',
         );
 
-        const cursorInfoTitle = page.locator(
-            '[data-testid^="cursor-info-"][data-testid$="-header-title"]',
-        ).last();
+        const cursorInfoTitle = page
+            .locator(
+                '[data-testid^="cursor-info-"][data-testid$="-header-title"]',
+            )
+            .last();
         await cursorInfoTitle.dispatchEvent('mousedown');
         await cursorInfoTitle.dispatchEvent('mouseup');
         await page.mouse.move(1, 1);

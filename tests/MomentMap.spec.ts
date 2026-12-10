@@ -1,10 +1,11 @@
 import { copyFileSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../fixtures';
 import {
     activate,
     checkMap,
+    clickGenerate,
     control,
     fault,
     fixtureFolder,
@@ -28,11 +29,6 @@ import {
 } from '../utilities';
 
 const MOMENT_TIMEOUT_MS = 90_000;
-const CARTA_BASE_URL = `http://localhost:${process.env.CARTA_PORT ?? '3102'}`;
-
-test.use({
-    baseURL: CARTA_BASE_URL,
-});
 test.setTimeout(MOMENT_TIMEOUT_MS);
 test.beforeEach(async ({ page }) => page.setDefaultTimeout(10_000));
 
@@ -673,8 +669,8 @@ test.describe('Regions and Spectral Settings', () => {
 });
 
 test.describe('Injected Failures', () => {
-    test('Clears rejected request and retries', async ({ page }) => {
-        const injected = await fault(page, 'reject', CARTA_BASE_URL);
+    test('Clears rejected request and retries', async ({ page, baseURL }) => {
+        const injected = await fault(page, 'reject', baseURL!);
         await open(page);
         await control(page, 'generate-button').click();
         await expect.poll(injected.requests).toBe(1);
@@ -686,10 +682,13 @@ test.describe('Injected Failures', () => {
         const [map] = await generate(page, ['0']);
         await checkMap(page, map, '0');
     });
-    test('Recovers after a generated map fails to load', async ({ page }) => {
-        const injected = await fault(page, 'load', CARTA_BASE_URL);
+    test('Recovers after a generated map fails to load', async ({
+        page,
+        baseURL,
+    }) => {
+        const injected = await fault(page, 'load', baseURL!);
         await open(page);
-        await control(page, 'generate-button').click();
+        await clickGenerate(page);
         await expect.poll(injected.requests).toBe(1);
         await expect
             .poll(async () => (await getFrames(page))[0].requesting)
@@ -698,11 +697,67 @@ test.describe('Injected Failures', () => {
         // The malformed acknowledgment leaves the active image unset.
         // Reopen the source through the normal file workflow before retrying.
         await load(page);
+        // A cursor update pending when the failed load cleared the image can
+        // leave Generate disabled (see 'Enables Generate after replacing an
+        // image with a pending cursor profile'). Hover the new image so its
+        // cursor profile arrives, as a user would.
+        await page.getByTestId('viewer-div').hover();
         const [map] = await generate(page, ['0']);
         await checkMap(page, map, '0');
     });
-    test('Clears cancelled request and retries', async ({ page }) => {
-        const injected = await fault(page, 'cancel', CARTA_BASE_URL);
+    test('Enables Generate after replacing an image with a pending cursor profile', async ({
+        page,
+        baseURL,
+    }) => {
+        test.fail(
+            true,
+            'Known defect: SpectralProfilerComponent.tsx:84-91 clears isStreamingData only when the plotted profile has a finite progress. A cursor update resets the progress to 0 (RegionStore.ts:924-926, SpectralProfileStore.ts:26-34); if the image is replaced before its profile arrives, the new image has no profile and Generate stays disabled.',
+        );
+        // Drop SPECTRAL_PROFILE_DATA (26) of the first image (file ID 0) so its
+        // cursor profile stays pending. Protobuf omits a file ID of 0, so its
+        // body does not start with the file_id tag (0x0d).
+        let hold = false;
+        await page.routeWebSocket(
+            new RegExp(`localhost:${new URL(baseURL!).port}/`),
+            (ws) => {
+                const server = ws.connectToServer();
+                server.onMessage((message) => {
+                    const bytes = Buffer.isBuffer(message)
+                        ? message
+                        : Buffer.from(message);
+                    if (
+                        hold &&
+                        bytes.length >= 8 &&
+                        bytes.readUInt16LE(0) === 26 &&
+                        (bytes[8] !== 0x0d || bytes.readInt32LE(9) === 0)
+                    )
+                        return;
+                    ws.send(message);
+                });
+            },
+        );
+        await open(page);
+        const button = control(page, 'generate-button');
+        await expect(button).toBeEnabled();
+        hold = true;
+        const viewer = page.getByTestId('viewer-div');
+        const box = (await viewer.boundingBox())!;
+        await page.mouse.move(
+            box.x + box.width / 2 + 5,
+            box.y + box.height / 2 + 5,
+        );
+        // The pending cursor profile disables Generate, as it should.
+        await expect(button).toBeDisabled();
+        await page.mouse.move(0, 0);
+        // Another file name, so loadImage clicks the file browser row rather
+        // than the open image's name in the image list.
+        await load(page, 'Gaussian_array_wide.fits');
+        hold = false;
+        expect(await getFrames(page)).toHaveLength(1);
+        await expect(button).toBeEnabled();
+    });
+    test('Clears cancelled request and retries', async ({ page, baseURL }) => {
+        const injected = await fault(page, 'cancel', baseURL!);
         await open(page);
         await control(page, 'generate-button').click();
         const progress = page.getByRole('dialog', {
@@ -717,8 +772,8 @@ test.describe('Injected Failures', () => {
         expect(await getFrames(page)).toHaveLength(1);
         await generate(page, ['0']);
     });
-    test('Recovers after disconnect', async ({ page }) => {
-        const injected = await fault(page, 'disconnect', CARTA_BASE_URL);
+    test('Recovers after disconnect', async ({ page, baseURL }) => {
+        const injected = await fault(page, 'disconnect', baseURL!);
         await open(page);
         await control(page, 'generate-button').click();
         await expect.poll(injected.requests).toBe(1);
@@ -756,12 +811,13 @@ test.describe('Backend Cancellation and Load Failure', () => {
     });
     test('Warns when generated map fails to load (injected)', async ({
         page,
+        baseURL,
     }) => {
         test.fail(
             true,
             'Known defect: malformed generated-image acknowledgments are silently ignored instead of showing the Load file failed warning.',
         );
-        await fault(page, 'load', CARTA_BASE_URL);
+        await fault(page, 'load', baseURL!);
         await open(page);
         await control(page, 'generate-button').click();
         await expect(

@@ -9,7 +9,8 @@
     "scripts": {
         "setup": "node scripts/setup.mjs",
         "test": "node scripts/run-projects.mjs",
-        "report": "playwright show-report playwright-report/combined",
+        "check-flaky": "node scripts/check-flaky.mjs",
+        "report": "playwright show-report",
         "format": "prettier --write .",
         "format:check": "prettier --check ."
     },
@@ -17,7 +18,7 @@
     "author": "",
     "license": "ISC",
     "devDependencies": {
-        "@playwright/test": "^1.60.0",
+        "@playwright/test": "^1.65.1",
         "@types/node": "^25.6.0",
         "prettier": "^3.9.6"
     },

@@ -1,4 +1,4 @@
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '../fixtures';
 import { PlaywrightDevPage, renderedPixelRgb } from '../utilities';
 
 const widget = (page: Page) => page.locator('.channel-map-control-containers');
@@ -37,6 +37,42 @@ async function expectChannels(page: Page, channels: number[]) {
         .toBe(true);
 }
 
+// Per channel of cube.fits (file 0, Stokes I): whether the backend ended its
+// tile stream, how many tiles are still requested, and whether every tile the
+// view needs is in the GPU cache, which the panel is drawn from.
+const channelTiles = (page: Page, channels: number[]) =>
+    page.evaluate((channels) => {
+        const app = (window as any).app;
+        const service = app.tileService;
+        const frame = app.frames[0];
+        const [tiles] = frame.requiredTiles;
+        return channels.map((channel) => {
+            const key = `${frame.frameInfo.fileId}_${frame.stokes}_${channel}`;
+            return {
+                pending: service.pendingRequests.get(key)?.size ?? 0,
+                cached: tiles.every((tile: any) =>
+                    service.getTile(
+                        tile.encode(),
+                        frame.frameInfo.fileId,
+                        channel,
+                        true,
+                    ),
+                ),
+            };
+        });
+    }, channels);
+
+// A panel is drawn once its channel's tiles are cached.
+async function waitForChannelTiles(page: Page, channels: number[]) {
+    await expect
+        .poll(async () =>
+            (await channelTiles(page, channels)).every(
+                (c) => c.cached && !c.pending,
+            ),
+        )
+        .toBe(true);
+}
+
 async function toggle(page: Page, label: string) {
     await field(page, label).locator('.bp6-control-indicator').first().click();
 }
@@ -51,13 +87,17 @@ async function openMap(page: Page) {
     return carta;
 }
 
-async function openSteppedMap(page: Page) {
-    const carta = await openMap(page);
-    // Channel step comes from carta-frontend#2863; skip on a frontend without it.
+async function requireChannelStep(page: Page) {
+    // TODO: Remove this version gate once carta-frontend#2863 is in the test builds.
     test.skip(
         (await channelStep(page).count()) === 0,
         'Needs the Channel step control (carta-frontend#2863)',
     );
+}
+
+async function openSteppedMap(page: Page) {
+    const carta = await openMap(page);
+    await requireChannelStep(page);
     await page.getByTestId('animator-0-header-title').click();
     await toggle(page, 'Show channel string');
     await page.evaluate(() => {
@@ -149,7 +189,6 @@ async function openBlend(
     page: Page,
     files: string[],
     layers: [string, number][],
-    spectral = true,
 ) {
     const carta = new PlaywrightDevPage(page);
     await carta.goto();
@@ -161,11 +200,9 @@ async function openBlend(
         await imageList(page)
             .getByTestId(`image-list-${row}-matching-xy`)
             .click();
-        if (spectral) {
-            await imageList(page)
-                .getByTestId(`image-list-${row}-matching-z`)
-                .click();
-        }
+        await imageList(page)
+            .getByTestId(`image-list-${row}-matching-z`)
+            .click();
     }
     await page.evaluate((layers) => {
         const app = (window as any).app;
@@ -183,59 +220,110 @@ async function openBlend(
     await expect(page.getByTestId('image-view-header-title')).toContainText(
         'Color Blending 1',
     );
+    return carta;
+}
+
+async function showBlendMap(carta: PlaywrightDevPage, page: Page) {
     await carta.selectMenuItem('Widgets', 'Channel Map Control');
     await toggle(page, 'Enable channel map mode');
     await expect(labels(page)).toHaveCount(4);
     await toggle(page, 'Show channel string');
-    return carta;
 }
+
+const remainingTiles = (page: Page) =>
+    page.evaluate(() => (window as any).app.tileService.remainingTiles);
+
+const centerPixel = (page: Page) =>
+    page
+        .locator('#raster-canvas')
+        .evaluate((canvas: HTMLCanvasElement) =>
+            Array.from(
+                canvas
+                    .getContext('2d')!
+                    .getImageData(
+                        Math.floor(canvas.width / 2),
+                        Math.floor(canvas.height * 0.45),
+                        1,
+                        1,
+                    ).data,
+            ),
+        );
 
 // Wait until every requested tile has arrived, then read the four panels.
 async function settledPanels(page: Page) {
-    await expect
-        .poll(() =>
-            page.evaluate(() => (window as any).app.tileService.remainingTiles),
-        )
-        .toBe(0);
+    await expect.poll(() => remainingTiles(page)).toBe(0);
     return panelPixels(page);
 }
 
 const near = (a: number, b: number, tolerance = 2) =>
     Math.abs(a - b) <= tolerance;
 
-// Count raster tiles per file, hold a file's tiles and histograms, and drop the connection.
-async function watchTiles(page: Page) {
+// These CARTA messages begin with sfixed32 file_id (field 1), omitted for file 0.
+function fileIdOf(message: Buffer) {
+    return message[8] === 0x0d ? message.readInt32LE(9) : 0;
+}
+
+type TileRequest = { fileId: number; kind: 'channels' | 'tiles' | 'cancel' };
+
+function tileRequest(message: Buffer): TileRequest | undefined {
+    const event = message.readUInt16LE(0);
+    const fileId = fileIdOf(message);
+    if (event === 30) return { fileId, kind: 'tiles' }; // ADD_REQUIRED_TILES
+    if (event !== 6) return; // SET_IMAGE_CHANNELS
+
+    // Skip the optional sfixed32 file, channel and Stokes fields to required_tiles.
+    let offset = 8;
+    for (const tag of [0x0d, 0x15, 0x1d]) {
+        if (message[offset] === tag) offset += 5;
+    }
+    if (message[offset] !== 0x22) return;
+    if (message[offset + 1] !== 0) return { fileId, kind: 'channels' };
+    // An empty tile list with channel_map_enabled unset cancels the stream.
+    // An empty list followed by channel_map_enabled only updates the selection.
+    if (message.length === offset + 2) return { fileId, kind: 'cancel' };
+}
+
+async function watchTiles(page: Page, baseURL: string) {
     const tiles = new Map<number, number>();
+    const requests: TileRequest[] = [];
     const holdFiles = new Set<number>();
     const held: Array<() => void> = [];
+    const heldTiles = new Map<number, number>();
     let drop = () => {};
+    const port = new URL(baseURL).port;
     await page.routeWebSocket(
-        (url) => url.port === (process.env.CARTA_PORT ?? '3102'),
+        (url) => url.port === port,
         (ws) => {
             const server = ws.connectToServer();
             drop = () => {
                 ws.close({ code: 1012, reason: 'Injected connection loss' });
                 server.close();
             };
-            ws.onMessage((message) => server.send(message));
+            ws.onMessage((message) => {
+                if (Buffer.isBuffer(message) && message.length >= 8) {
+                    const request = tileRequest(message);
+                    if (request) requests.push(request);
+                }
+                server.send(message);
+            });
             server.onMessage((message) => {
                 const event =
                     Buffer.isBuffer(message) && message.length >= 8
                         ? message.readUInt16LE(0)
                         : undefined;
-                // CARTA EventType: REGION_HISTOGRAM_DATA=23, RASTER_TILE_DATA=32,
-                // RASTER_TILE_SYNC=49. Each starts with file_id, an sfixed32 field 1
-                // that protobuf leaves out when it is 0.
+                // REGION_HISTOGRAM_DATA=23, RASTER_TILE_DATA=32, RASTER_TILE_SYNC=49.
                 if (event === 23 || event === 32 || event === 49) {
-                    const data = message as Buffer;
-                    const fileId =
-                        data.length >= 13 && data[8] === 0x0d
-                            ? data.readInt32LE(9)
-                            : 0;
+                    const fileId = fileIdOf(message as Buffer);
                     if (event === 32) {
                         tiles.set(fileId, (tiles.get(fileId) ?? 0) + 1);
                     }
                     if (holdFiles.has(fileId)) {
+                        if (event === 32) {
+                            heldTiles.set(
+                                fileId,
+                                (heldTiles.get(fileId) ?? 0) + 1,
+                            );
+                        }
                         held.push(() => ws.send(message));
                         return;
                     }
@@ -246,10 +334,12 @@ async function watchTiles(page: Page) {
     );
     return {
         tiles,
+        requests,
         hold: (fileId: number) => holdFiles.add(fileId),
-        held: () => held.length,
+        heldTiles: (fileId: number) => heldTiles.get(fileId) ?? 0,
         release() {
             holdFiles.clear();
+            heldTiles.clear();
             held.splice(0).forEach((send) => send());
         },
         drop: () => drop(),
@@ -468,6 +558,9 @@ test.describe('Channel Map Widget', () => {
         const carta = new PlaywrightDevPage(page);
         await carta.goto();
         await carta.loadImage('cube.fits');
+        await carta.selectMenuItem('Widgets', 'Channel Map Control');
+        await requireChannelStep(page);
+        await carta.closeWidget('channel-map-control');
         await page.getByTestId('animator-0-header-title').click();
         await page.evaluate(() => {
             const app = (window as any).app;
@@ -717,9 +810,14 @@ test.describe('Channel Map Widget', () => {
         await carta.selectMenuItem('Widgets', 'Channel Map Control');
         await toggle(page, 'Enable channel map mode');
         const image = widget(page).getByTestId('image-dropdown');
+        await expect(
+            widget(page).getByTestId('channel-map-blend-note'),
+        ).toBeHidden();
         await expect(image.locator('option')).toHaveCount(2);
         await image.selectOption({ label: '0: cube.fits' });
         await expect(labels(page)).toHaveCount(4);
+        // Start the single-channel checks after all four cube panels have rendered.
+        await waitForChannelTiles(page, [0, 1, 2, 3]);
         await image.selectOption({ label: '1: single.fits' });
         await expect(page.getByTestId('image-view-header-title')).toContainText(
             'single.fits',
@@ -740,6 +838,57 @@ test.describe('Channel Map Widget', () => {
         await setNumber(startChannel(page), 0);
         await image.selectOption({ label: '0: cube.fits' });
         await expect(labels(page)).toHaveCount(4);
+        await waitForChannelTiles(page, [0, 1, 2, 3]);
+        await carta.closeWidget('channel-map-control');
+        await page.locator('.root-menu').hover();
+        await expect(page.locator('#raster-canvas').first()).toHaveScreenshot(
+            'ChannelMap-SourceRestored.png',
+        );
+    });
+
+    test('Requests the tiles again when the image is switched back before they arrive', async ({
+        page,
+        baseURL,
+    }) => {
+        const watch = await watchTiles(page, baseURL!);
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.loadImage('cube.fits');
+        await waitForChannelTiles(page, [0]);
+        await carta.loadImage('single.fits', true);
+        await carta.selectMenuItem('Widgets', 'Channel Map Control');
+        await toggle(page, 'Enable channel map mode');
+        const image = widget(page).getByTestId('image-dropdown');
+
+        watch.hold(0);
+        await image.selectOption({ label: '0: cube.fits' });
+        await expect(labels(page)).toHaveCount(4);
+        // Channel 0 was cached in the normal viewer. Hold all three new tiles.
+        await expect.poll(() => watch.heldTiles(0)).toBe(3);
+        await image.selectOption({ label: '1: single.fits' });
+        await expect(labels(page)).toHaveCount(0);
+        await page.evaluate(() => {
+            const appWindow = window as any;
+            appWindow.lateCubeTiles = 0;
+            appWindow.app.backendService.rasterTileStream.subscribe(
+                (tile: { fileId: number; channel: number }) => {
+                    if (tile.fileId === 0 && tile.channel > 0)
+                        appWindow.lateCubeTiles++;
+                },
+            );
+        });
+        watch.release();
+        await expect
+            .poll(() => page.evaluate(() => (window as any).lateCubeTiles))
+            .toBe(3);
+
+        const reselect = watch.requests.length;
+        await image.selectOption({ label: '0: cube.fits' });
+        await expect(labels(page)).toHaveCount(4);
+        await expect
+            .poll(() => watch.requests.slice(reselect))
+            .toContainEqual({ fileId: 0, kind: 'channels' });
+        await waitForChannelTiles(page, [0, 1, 2, 3]);
         await carta.closeWidget('channel-map-control');
         await page.locator('.root-menu').hover();
         await expect(page.locator('#raster-canvas').first()).toHaveScreenshot(
@@ -759,6 +908,7 @@ test.describe('Channel Map Widget', () => {
                 ['#00ff00', 32],
             ],
         );
+        await showBlendMap(carta, page);
         await expect(page.getByTestId('viewer-div')).not.toContainText(
             'Not supported',
         );
@@ -815,17 +965,19 @@ test.describe('Channel Map Widget', () => {
                 '#0000ff',
             ),
         );
-        await expect
-            .poll(() => panelPixels(page))
-            .toEqual(
-                blended.map(([r]) => [r, 0, expect.closeTo(r, -0.5), 255]),
-            );
+        const redAndBlue = blended.map(([r]) => [
+            r,
+            0,
+            expect.closeTo(r, -0.5),
+            255,
+        ]);
+        await expect.poll(() => panelPixels(page)).toEqual(redAndBlue);
 
         // Hiding the whole blend raster empties every panel.
         await rasterButtons(page).nth(2).click();
         await expect(page.locator('#raster-canvas')).toHaveCount(0);
         await rasterButtons(page).nth(2).click();
-        await expect.poll(() => panelPixels(page)).not.toEqual(blended);
+        await expect.poll(() => panelPixels(page)).toEqual(redAndBlue);
 
         // The next page shows channels 1 to 4; channel 4 saturates both layers.
         await carta.selectMenuItem('Widgets', 'Channel Map Control');
@@ -848,32 +1000,17 @@ test.describe('Channel Map Widget', () => {
         // Leaving the channel map returns to the blended single view.
         await page.getByTestId('image-view-header-channel-map-button').click();
         await expect(labels(page)).toHaveCount(0);
-        const center = () =>
-            page
-                .locator('#raster-canvas')
-                .evaluate((canvas: HTMLCanvasElement) =>
-                    Array.from(
-                        canvas
-                            .getContext('2d')!
-                            .getImageData(
-                                Math.floor(canvas.width / 2),
-                                Math.floor(canvas.height * 0.45),
-                                1,
-                                1,
-                            ).data,
-                    ),
-                );
         await expect
             .poll(async () => {
-                const [r, g, b] = await center();
+                const [r, g, b] = await centerPixel(page);
                 return r > 0 && g === 0 && near(r, b);
             })
             .toBe(true);
-        const before = await center();
+        const before = await centerPixel(page);
         await page.getByTestId('animator-0-header-title').click();
         await page.getByTestId('animator-next-button').click();
         await expect
-            .poll(async () => (await center())[0])
+            .poll(async () => (await centerPixel(page))[0])
             .toBeGreaterThan(before[0]);
     });
 
@@ -889,26 +1026,19 @@ test.describe('Channel Map Widget', () => {
                 ['#00ff00', 16],
             ],
         );
+        await showBlendMap(carta, page);
         await carta.closeWidget('channel-map-control');
         await page.mouse.move(0, 0);
-        const cells = await page.evaluate(() => {
-            const map = (window as any).app.channelMapStore;
-            return map.displayedFrames.map((frame: any) =>
-                map.getChannelsForFrame(frame),
-            );
-        });
-        expect(cells[0]).toEqual([0, 1, 2, 3]);
+        const matchedChannels = [null, null, 0, 1];
         await expect
             .poll(async () =>
                 (await settledPanels(page)).map(
                     ([r, g], i) =>
-                        r > 0 && (cells[1][i] === null ? g === 0 : g > 0),
+                        r > 0 &&
+                        (matchedChannels[i] === null ? g === 0 : g > 0),
                 ),
             )
             .toEqual([true, true, true, true]);
-        expect(
-            cells[1].filter((c: number | null) => c === null).length,
-        ).toBeGreaterThan(0);
 
         // Without spectral matching the layer shows its own channel everywhere.
         await imageList(page).getByTestId('image-list-1-matching-z').click();
@@ -936,6 +1066,7 @@ test.describe('Channel Map Widget', () => {
                 ['#0000ff', 48],
             ],
         );
+        await showBlendMap(carta, page);
         await carta.closeWidget('channel-map-control');
         await page.mouse.move(0, 0);
         const allLayers = async () =>
@@ -966,31 +1097,12 @@ test.describe('Channel Map Widget', () => {
         await expect.poll(allLayers).toBe(true);
     });
 
+    // Guard the single-frame behavior shared by dev and the blending branch.
     test('Keeps the previous image while the tiles of a new channel load', async ({
         page,
+        baseURL,
     }) => {
-        // Hold back tile data and sync messages from the backend.
-        let hold = false;
-        const held: Array<() => void> = [];
-        await page.routeWebSocket(
-            (url) => url.port === (process.env.CARTA_PORT ?? '3102'),
-            (ws) => {
-                const server = ws.connectToServer();
-                ws.onMessage((message) => server.send(message));
-                server.onMessage((message) => {
-                    // CARTA EventType: RASTER_TILE_DATA=32, RASTER_TILE_SYNC=49.
-                    const event =
-                        Buffer.isBuffer(message) && message.length >= 8
-                            ? message.readUInt16LE(0)
-                            : undefined;
-                    if (hold && (event === 32 || event === 49)) {
-                        held.push(() => ws.send(message));
-                        return;
-                    }
-                    ws.send(message);
-                });
-            },
-        );
+        const watch = await watchTiles(page, baseURL!);
         const carta = new PlaywrightDevPage(page);
         await carta.goto();
         await carta.loadImage('cube.fits');
@@ -1031,7 +1143,8 @@ test.describe('Channel Map Widget', () => {
             .toBe(true);
         const before = await centers();
 
-        hold = true;
+        watch.hold(0);
+        watch.hold(1);
         await page.getByTestId('animator-0-header-title').click();
         await page.getByTestId('animator-next-button').click();
         await expect
@@ -1049,12 +1162,12 @@ test.describe('Channel Map Widget', () => {
                 frame.renderConfig.setGamma(1.0001),
             ),
         );
-        await page.waitForTimeout(500);
-        expect(held.length).toBeGreaterThan(0);
+        await expect
+            .poll(() => [watch.heldTiles(0), watch.heldTiles(1)])
+            .toEqual([1, 1]);
         expect(await centers()).toEqual(before);
 
-        hold = false;
-        held.splice(0).forEach((send) => send());
+        watch.release();
         await expect
             .poll(async () =>
                 (await centers()).every(([v], i) => v > before[i][0]),
@@ -1062,10 +1175,11 @@ test.describe('Channel Map Widget', () => {
             .toBe(true);
     });
 
-    test('Streams tiles only for the visible blend layers and names the channel reference', async ({
+    test('Cancels a hidden blend layer in flight and skips it on the next page', async ({
         page,
+        baseURL,
     }) => {
-        const watch = await watchTiles(page);
+        const watch = await watchTiles(page, baseURL!);
         const carta = await openBlend(
             page,
             ['cube.fits', 'stokes.Q.fits'],
@@ -1074,27 +1188,85 @@ test.describe('Channel Map Widget', () => {
                 ['#00ff00', 32],
             ],
         );
-        await expect(
-            widget(page).getByTestId('channel-map-blend-note'),
-        ).toContainText('Channels follow cube.fits');
-        const both = await settledPanels(page);
-        expect(both.every(([r, g]) => r > 0 && near(r, g))).toBe(true);
-
-        // A hidden layer gets no tiles for the next page.
+        await expect
+            .poll(async () => {
+                const [r, g, b, a] = await centerPixel(page);
+                return r > 0 && near(r, g) && b === 0 && a === 255;
+            })
+            .toBe(true);
+        watch.hold(1);
+        await showBlendMap(carta, page);
+        const note = widget(page).getByTestId('channel-map-blend-note');
+        await expect.poll(() => watch.heldTiles(1)).toBeGreaterThan(0);
+        const hide = watch.requests.length;
         await rasterButtons(page).nth(1).click();
-        watch.tiles.clear();
+        await expect
+            .poll(() => watch.requests.slice(hide))
+            .toContainEqual({ fileId: 1, kind: 'cancel' });
+
+        // Neither layer has seen channel 4. Only the red layer should request it.
+        const nextPage = watch.requests.length;
         await setNumber(startChannel(page), 1);
-        await expect(labels(page)).toHaveText(['1', '2', '3', '4']);
+        await expectChannels(page, [1, 2, 3, 4]);
+        await expect
+            .poll(async () => {
+                const pixels = await panelPixels(page);
+                return (
+                    pixels.every(
+                        ([r, g, b, a]) =>
+                            r > 0 && g === 0 && b === 0 && a === 255,
+                    ) && pixels[3][0] === 255
+                );
+            })
+            .toBe(true);
+        expect(watch.requests.slice(nextPage)).toEqual([
+            { fileId: 0, kind: 'channels' },
+        ]);
+
+        watch.release();
+        await rasterButtons(page).nth(1).click();
+        await expect
+            .poll(async () => {
+                const pixels = await settledPanels(page);
+                return (
+                    pixels.every(([r, g]) => r > 0 && near(r, g)) &&
+                    pixels[3][1] === 255
+                );
+            })
+            .toBe(true);
+        await expect
+            .poll(() => watch.requests.slice(nextPage))
+            .toContainEqual({ fileId: 1, kind: 'channels' });
+
+        await expect(note).toContainText('Channels follow cube.fits');
+        await widget(page)
+            .getByTestId('image-dropdown')
+            .selectOption({ label: '0: cube.fits' });
+        await expect(note).toBeHidden();
+        await expect(page.getByTestId('image-view-header-title')).toContainText(
+            'cube.fits',
+        );
         await expect
             .poll(async () =>
-                (await settledPanels(page)).every(([r, g]) => r > 0 && g === 0),
+                (await panelPixels(page)).every(([r, g]) => r > 0 && g === 0),
             )
             .toBe(true);
-        expect(watch.tiles.get(0)).toBeGreaterThan(0);
-        expect(watch.tiles.get(1)).toBeUndefined();
+    });
 
-        // Showing it again requests its tiles.
-        await rasterButtons(page).nth(1).click();
+    test('Skips tile requests for an uncached page while the whole blend is hidden', async ({
+        page,
+        baseURL,
+    }) => {
+        const watch = await watchTiles(page, baseURL!);
+        const carta = await openBlend(
+            page,
+            ['cube.fits', 'stokes.Q.fits'],
+            [
+                ['#ff0000', 16],
+                ['#00ff00', 32],
+            ],
+        );
+        await showBlendMap(carta, page);
         await expect
             .poll(async () =>
                 (await settledPanels(page)).every(
@@ -1102,27 +1274,90 @@ test.describe('Channel Map Widget', () => {
                 ),
             )
             .toBe(true);
-        expect(watch.tiles.get(1)).toBeGreaterThan(0);
-
-        // A hidden blend raster gets no tiles at all.
-        await page.mouse.move(0, 0);
+        const hide = watch.requests.length;
         await rasterButtons(page).nth(2).click();
         await expect(page.locator('#raster-canvas')).toHaveCount(0);
-        watch.tiles.clear();
-        await setNumber(startChannel(page), 0);
-        await expect(labels(page)).toHaveText(['0', '1', '2', '3']);
-        await page.waitForTimeout(1000);
-        expect([...watch.tiles.values()]).toEqual([]);
-        await carta.closeWidget('channel-map-control');
+
+        // The debounced channel selection and histogram arrive after the tile
+        // request throttle has run for the page with the uncached channel 4.
+        await setNumber(startChannel(page), 4);
+        await expectChannels(page, [4]);
+        expect(
+            watch.requests.slice(hide).filter(({ kind }) => kind !== 'cancel'),
+        ).toEqual([]);
+
+        const show = watch.requests.length;
         await rasterButtons(page).nth(2).click();
-        await page.mouse.move(0, 0);
-        await expect.poll(() => settledPanels(page)).toEqual(both);
+        await expect
+            .poll(async () => (await panelPixels(page))[0])
+            .toEqual([255, 255, 0, 255]);
+        expect(watch.requests.slice(show)).toEqual(
+            expect.arrayContaining([
+                { fileId: 0, kind: 'channels' },
+                { fileId: 1, kind: 'channels' },
+            ]),
+        );
+    });
+
+    test('Cancels in-flight map streams on exit and requests only missing single-view tiles', async ({
+        page,
+        baseURL,
+    }) => {
+        const watch = await watchTiles(page, baseURL!);
+        const carta = await openBlend(
+            page,
+            ['cube.fits', 'stokes.Q.fits'],
+            [
+                ['#ff0000', 16],
+                ['#00ff00', 32],
+            ],
+        );
+        await showBlendMap(carta, page);
+        await expect
+            .poll(async () =>
+                (await settledPanels(page)).every(
+                    ([r, g]) => r > 0 && near(r, g),
+                ),
+            )
+            .toBe(true);
+
+        watch.hold(1);
+        await setNumber(startChannel(page), 4);
+        await expect(labels(page)).toHaveText(['4']);
+        await expect.poll(() => watch.heldTiles(1)).toBeGreaterThan(0);
+        await waitForChannelTiles(page, [4]);
+        await expect
+            .poll(() =>
+                page.evaluate(() =>
+                    (window as any).app.frames.map(
+                        (frame: any) => frame.channel,
+                    ),
+                ),
+            )
+            .toEqual([4, 4]);
+        await expect.poll(() => remainingTiles(page)).toBeGreaterThan(0);
+
+        const exit = watch.requests.length;
+        await page.getByTestId('image-view-header-channel-map-button').click();
+        await expect(labels(page)).toHaveCount(0);
+        await expect
+            .poll(() => watch.requests.slice(exit))
+            .toEqual([
+                { fileId: 0, kind: 'cancel' },
+                { fileId: 1, kind: 'cancel' },
+                { fileId: 1, kind: 'tiles' },
+            ]);
+        watch.release();
+        await expect.poll(() => centerPixel(page)).toEqual([255, 255, 0, 255]);
+        await expect.poll(() => remainingTiles(page)).toBe(0);
+        await expect(page.getByTestId('progress-cloud')).toBeHidden();
     });
 
     test('Keeps the previous blend until every layer of a new channel is ready', async ({
         page,
+        baseURL,
     }) => {
-        const watch = await watchTiles(page);
+        const watch = await watchTiles(page, baseURL!);
         await openBlend(
             page,
             ['cube.fits', 'stokes.Q.fits'],
@@ -1131,60 +1366,80 @@ test.describe('Channel Map Widget', () => {
                 ['#00ff00', 32],
             ],
         );
-        await toggle(page, 'Enable channel map mode');
-        await expect(labels(page)).toHaveCount(0);
-        const center = () =>
-            page
-                .locator('#raster-canvas')
-                .evaluate((canvas: HTMLCanvasElement) =>
-                    Array.from(
-                        canvas
-                            .getContext('2d')!
-                            .getImageData(
-                                Math.floor(canvas.width / 2),
-                                Math.floor(canvas.height * 0.45),
-                                1,
-                                1,
-                            ).data,
-                    ),
-                );
         await expect
             .poll(async () => {
-                const [r, g] = await center();
+                const [r, g] = await centerPixel(page);
                 return r > 0 && near(r, g);
             })
             .toBe(true);
-        const before = await center();
+        const before = await centerPixel(page);
 
-        // Hold the green layer's tiles and histogram; the red layer's arrive.
+        // Deliver red for channel 1 while green's tiles and histogram are held.
         watch.hold(1);
         await page.getByTestId('animator-0-header-title').click();
         await page.getByTestId('animator-next-button').click();
-        await expect.poll(() => watch.held()).toBeGreaterThan(0);
-        await expect
-            .poll(() =>
-                page.evaluate(
-                    () =>
-                        (window as any).app.frames[0].renderConfig.histChannel,
-                ),
-            )
-            .toBe(1);
-        await page.waitForTimeout(500);
-        expect(await center()).toEqual(before);
+        await expect.poll(() => watch.heldTiles(1)).toBeGreaterThan(0);
+        await waitForChannelTiles(page, [1]);
+        expect(await centerPixel(page)).toEqual(before);
 
         watch.release();
         await expect
             .poll(async () => {
-                const [r, g] = await center();
+                const [r, g] = await centerPixel(page);
                 return r > before[0] && near(r, g);
             })
             .toBe(true);
     });
 
+    test('Advances the normal blend while the hidden layer is held back', async ({
+        page,
+        baseURL,
+    }) => {
+        const watch = await watchTiles(page, baseURL!);
+        await openBlend(
+            page,
+            ['cube.fits', 'stokes.Q.fits'],
+            [
+                ['#ff0000', 16],
+                ['#00ff00', 32],
+            ],
+        );
+        await expect
+            .poll(async () => {
+                const [r, g] = await centerPixel(page);
+                return r > 0 && near(r, g);
+            })
+            .toBe(true);
+        const [before] = await centerPixel(page);
+
+        watch.hold(1);
+        await page.getByTestId('animator-0-header-title').click();
+        const next = page.getByTestId('animator-next-button');
+        await next.click();
+        await expect.poll(() => watch.heldTiles(1)).toBeGreaterThan(0);
+        await page.getByTestId('layer-list-0-header-title').click();
+        await rasterButtons(page).nth(1).click();
+        const expectRedBrighterThan = (red: number) =>
+            expect
+                .poll(async () => {
+                    const [r, g, b, a] = await centerPixel(page);
+                    return r > red && g === 0 && b === 0 && a === 255;
+                })
+                .toBe(true);
+        await expectRedBrighterThan(before);
+        const [redAtChannelOne] = await centerPixel(page);
+
+        await page.getByTestId('animator-0-header-title').click();
+        await next.click();
+        await expectRedBrighterThan(redAtChannelOne);
+        watch.release();
+    });
+
     test('Restores a color blending channel map after the connection drops', async ({
         page,
+        baseURL,
     }) => {
-        const watch = await watchTiles(page);
+        const watch = await watchTiles(page, baseURL!);
         const carta = await openBlend(
             page,
             ['cube.fits', 'stokes.Q.fits'],
@@ -1193,6 +1448,7 @@ test.describe('Channel Map Widget', () => {
                 ['#00ff00', 32],
             ],
         );
+        await showBlendMap(carta, page);
         await carta.closeWidget('channel-map-control');
         await page.mouse.move(0, 0);
         await expect
