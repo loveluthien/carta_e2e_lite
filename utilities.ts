@@ -126,18 +126,20 @@ export async function enterBrowserFolder(browser: Locator, folder: string) {
     await directory.fill(folder);
     await directory.press('Enter');
     const trim = (p: string) => p.replace(/^\/+|\/+$/g, '');
+    // fileList is empty until the first list arrives.
     await expect
-        .poll(async () =>
-            trim(
-                await browser
-                    .page()
-                    .evaluate(
-                        () =>
-                            (window as any).app.fileBrowserStore.fileList
-                                ?.directory ?? '',
-                    ),
-            ),
-        )
+        .poll(async () => {
+            const listed: string | undefined = await browser
+                .page()
+                .evaluate(
+                    () =>
+                        (window as any).app.fileBrowserStore.fileList
+                            ?.directory,
+                );
+            return listed === undefined || listed === null
+                ? null
+                : trim(listed);
+        })
         .toBe(trim(folder));
 }
 

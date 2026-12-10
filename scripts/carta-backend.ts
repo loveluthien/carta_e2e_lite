@@ -16,6 +16,8 @@ const externalBackendUrl = process.env.CARTA_BACKEND_URL || undefined;
 // With a remote backend, set CARTA_SCRATCH_FOLDER to a folder that the backend
 // can write into, as a path from its top-level folder, such as /e2e_scratch.
 const scratchBrowserPath = process.env.CARTA_SCRATCH_FOLDER || undefined;
+if (scratchBrowserPath !== undefined && !scratchBrowserPath.replace(/\//g, ''))
+    throw new Error('Set CARTA_SCRATCH_FOLDER to a folder below the top level');
 
 // To run against carta-controller, also set CARTA_CONTROLLER_USERNAME and
 // CARTA_CONTROLLER_PASSWORD_FILE, a file that holds the password. The tests
