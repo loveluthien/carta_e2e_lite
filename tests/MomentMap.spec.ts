@@ -610,6 +610,24 @@ test.describe('Regions and Spectral Settings', () => {
         await checkMap(page, map, '1');
     });
 
+    test('Generates a moment along a velocity axis without a rest frequency', async ({
+        page,
+    }) => {
+        // CTYPE3 is VELO-LSR, from -10000 to 10000 m/s, with no RESTFRQ.
+        await open(page, 'conv-velo-lsr.fits');
+        const [map] = await generate(page, ['1'], 'conv-velo-lsr.fits');
+        expect([map.width, map.height]).toEqual([16, 16]);
+        // Without a rest frequency, the moment stays in the axis unit
+        expect(map.unit).toBe('m/s');
+        await activate(page, map.filename);
+        await expect
+            .poll(async () => (await renderedRgb(page))[3], { timeout: 10_000 })
+            .toBeGreaterThan(0);
+        // Channel z holds s[z] (1 + y / 16), with s = [1, 2, 4, 8, 16]. The
+        // weighted velocity is the same in every pixel: 180000 / 31 m/s.
+        expect(await pixel(page, 8, 8)).toBeCloseTo(180000 / 31, 1);
+    });
+
     test('Toggles cursor modes and exits on typing', async ({ page }) => {
         await open(page);
         const cursors = panel(page).locator('.cursor-select a');
