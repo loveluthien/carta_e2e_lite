@@ -44,7 +44,7 @@ The tests can also run against a [carta-controller](https://github.com/CARTAvis/
 | `CARTA_TOP_LEVEL_FOLDER`         | Set it to this checkout, so that test files are found under `/test_data` in the controller's root folder                                                                                                                    |
 | `CARTA_BACKEND_REMOTE`           | `1` if the backend cannot read the files on this machine, `0` if it can. A controller counts as remote unless this is `0`; a backend at another URL counts as remote unless its host is `localhost`, `127.0.0.1` or `[::1]` |
 
-The controller's root folder must hold a copy of this repository's `test_data` folder, named `test_data`.
+The controller's root folder must hold a copy of this repository's `test_data` folder, named `test_data`. Set the controller's `baseFolderTemplate` to that folder, such as `/images/test_data` for the root folder `/images`: the tests open images from the file browser's start folder.
 
 Global setup signs in once, starts the user's backend if it is not running, and saves the session cookie in `playwright/.auth/controller.json`, which git ignores. It also keeps one connection to the backend open until the run ends, so that a backend with an exit timeout does not stop between tests. All workers share that one backend. Run only one controller run in a checkout at a time: the run removes the cookie file when it ends. If the backend crashes, the pages that reconnect at the same time can make the controller start more than one; the tests after that can fail.
 

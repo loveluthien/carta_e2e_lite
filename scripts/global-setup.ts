@@ -8,9 +8,8 @@ import {
     controllerStatePath,
     controllerUsername,
     externalBackendUrl,
+    ignoreHTTPSErrors,
 } from './carta-backend';
-
-const ignoreHTTPSErrors = process.env.CARTA_IGNORE_HTTPS_ERRORS === '1';
 
 /**
  * Signs in to carta-controller and saves the Refresh-Token cookie for the
@@ -168,7 +167,10 @@ export default async function globalSetup() {
     }
     // Playwright calls the returned function as the global teardown.
     return async () => {
-        await stopKeeper();
-        rmSync(controllerStatePath, { force: true });
+        try {
+            await stopKeeper();
+        } finally {
+            rmSync(controllerStatePath, { force: true });
+        }
     };
 }

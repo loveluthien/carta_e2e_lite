@@ -1,9 +1,16 @@
 import { expect, test, type Page } from '../fixtures';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { backendIsRemote, scratchBrowserPath } from '../scripts/carta-backend';
-import { fixtureBrowserPath, PlaywrightDevPage } from '../utilities';
+import { backendIsRemote } from '../scripts/carta-backend';
+import {
+    clickBrowserFile,
+    enterBrowserFolder,
+    fixtureBrowserPath,
+    PlaywrightDevPage,
+    remoteFileSuffix,
+    saveFolder,
+    skipSavingWithoutScratch,
+} from '../utilities';
 
 // cube.fits: 16x16 SIN, CRPIX 8 (1-based), CRVAL 180/-30, CDELT 0.001 deg, ICRS.
 // Inverse SIN projection copied from test_data/create-regions.mjs, so world
@@ -280,15 +287,7 @@ async function fillExportForm(
 ) {
     const browser = fileBrowser(page);
     await expect(browser).toBeVisible();
-    await browser.locator('.edit-path-button').click();
-    const directory = browser.getByPlaceholder(
-        'Input directory path with respect to the top level folder',
-    );
-    // A remote backend cannot write into the fixture folder.
-    await directory.fill(
-        backendIsRemote ? scratchBrowserPath! : fixtureBrowserPath,
-    );
-    await directory.press('Enter');
+    await enterBrowserFolder(browser, saveFolder!);
     const typeButton = browser.getByTestId('export-region-file-type-dropdown');
     await typeButton.click();
     await page
@@ -467,16 +466,11 @@ test.describe('Several Selected Regions', () => {
     test('Moves, locks, hides, exports and deletes only the selected regions', async ({
         page,
     }) => {
-        test.skip(
-            backendIsRemote && !scratchBrowserPath,
-            'Set CARTA_SCRATCH_FOLDER to export regions with a remote backend',
-        );
+        skipSavingWithoutScratch();
         page.setDefaultTimeout(10_000);
         // A remote backend exports into the scratch folder, which this machine
         // cannot read: there the test imports the file back at the end.
-        const fileName = backendIsRemote
-            ? `cat-export-selected-${randomUUID()}.crtf`
-            : 'cat-export-selected.crtf';
+        const fileName = `cat-export-selected${remoteFileSuffix()}.crtf`;
         rmSync(exportPath(fileName), { force: true });
         try {
             const carta = new PlaywrightDevPage(page);
@@ -669,18 +663,8 @@ test.describe('Several Selected Regions', () => {
                 // were when they were exported.
                 await carta.selectMenuItem('File', 'Import Regions');
                 const browser = fileBrowser(page);
-                await browser.locator('.edit-path-button').click();
-                const directory = browser.getByPlaceholder(
-                    'Input directory path with respect to the top level folder',
-                );
-                await directory.fill(scratchBrowserPath!);
-                await directory.press('Enter');
-                const filter = browser.getByPlaceholder(
-                    'Filter by filename with fuzzy search',
-                );
-                await filter.fill(fileName);
-                await filter.press('Enter');
-                await browser.getByText(fileName, { exact: true }).click();
+                await enterBrowserFolder(browser, saveFolder!);
+                await clickBrowserFile(browser, fileName);
                 await browser
                     .getByRole('button', { name: 'Load region', exact: true })
                     .click();

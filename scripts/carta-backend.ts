@@ -36,6 +36,9 @@ if (controllerUsername && (!externalBackendUrl || !controllerPasswordFile)) {
     );
 }
 
+// Set CARTA_IGNORE_HTTPS_ERRORS=1 for a server with a self-signed certificate.
+const ignoreHTTPSErrors = process.env.CARTA_IGNORE_HTTPS_ERRORS === '1';
+
 // A backend on another machine cannot read files that the tests write locally.
 // Set CARTA_BACKEND_REMOTE=1 or 0 to say whether the backend can. Without it,
 // a controller counts as remote, and so does a backend URL whose host is not
@@ -92,5 +95,6 @@ export {
     controllerStatePath,
     controllerUsername,
     externalBackendUrl,
+    ignoreHTTPSErrors,
     scratchBrowserPath,
 };

@@ -1,35 +1,15 @@
-import { expect, test, type Locator, type Page } from '../fixtures';
+import { expect, test, type Page } from '../fixtures';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { backendIsRemote, scratchBrowserPath } from '../scripts/carta-backend';
-import { fixtureBrowserPath, PlaywrightDevPage } from '../utilities';
-
-// A remote backend cannot write into the fixture folder, and this machine
-// cannot read what it writes: there the region files go to the scratch folder,
-// under names of their own, and only importing them back checks them.
-const regionFileFolder = backendIsRemote
-    ? scratchBrowserPath
-    : fixtureBrowserPath;
-const regionFileSuffix = () => (backendIsRemote ? `-${randomUUID()}` : '');
-const skipWithoutScratch = () =>
-    test.skip(
-        backendIsRemote && !scratchBrowserPath,
-        'Set CARTA_SCRATCH_FOLDER to save region files with a remote backend',
-    );
-
-// The scratch folder keeps the files of earlier runs: filter the list to the
-// new file, so that the row is shown however long the list is.
-async function clickRegionFile(browser: Locator, fileName: string) {
-    if (backendIsRemote) {
-        const filter = browser.getByPlaceholder(
-            'Filter by filename with fuzzy search',
-        );
-        await filter.fill(fileName);
-        await filter.press('Enter');
-    }
-    await browser.getByText(fileName, { exact: true }).click();
-}
+import { backendIsRemote } from '../scripts/carta-backend';
+import {
+    clickBrowserFile,
+    enterBrowserFolder,
+    PlaywrightDevPage,
+    remoteFileSuffix,
+    saveFolder,
+    skipSavingWithoutScratch,
+} from '../utilities';
 
 async function regionRgbCount(page: Page, rgb: [number, number, number]) {
     return page.evaluate((rgb) => {
@@ -565,9 +545,9 @@ test.describe('Regions', () => {
     test('Saves regions to a file and loads them back into the image', async ({
         page,
     }) => {
-        skipWithoutScratch();
+        skipSavingWithoutScratch();
         const carta = new PlaywrightDevPage(page);
-        const suffix = regionFileSuffix();
+        const suffix = remoteFileSuffix();
         const formats = [
             {
                 fileName: `regions-roundtrip-e2e${suffix}.crtf`,
@@ -587,7 +567,7 @@ test.describe('Regions', () => {
                 ds9: true,
             },
         ];
-        const regionDirectory = regionFileFolder!;
+        const regionDirectory = saveFolder!;
         for (const format of formats) rmSync(format.filePath, { force: true });
 
         try {
@@ -642,18 +622,13 @@ test.describe('Regions', () => {
             await page.getByTestId('region-dialog-header-close-button').click();
 
             const browser = page.getByTestId('file-browser-dialog');
-            const directory = browser.getByPlaceholder(
-                'Input directory path with respect to the top level folder',
-            );
             for (const format of formats) {
                 await page.getByRole('menuitem', { name: 'File' }).click();
                 await page
                     .getByRole('menuitem', { name: 'Export Regions' })
                     .click();
                 await expect(browser).toBeVisible();
-                await browser.locator('.edit-path-button').click();
-                await directory.fill(regionDirectory);
-                await directory.press('Enter');
+                await enterBrowserFolder(browser, regionDirectory);
                 if (format.ds9) {
                     await browser
                         .getByTestId('export-region-file-type-dropdown')
@@ -698,10 +673,8 @@ test.describe('Regions', () => {
                     .getByRole('menuitem', { name: 'Import Regions' })
                     .click();
                 await expect(browser).toBeVisible();
-                await browser.locator('.edit-path-button').click();
-                await directory.fill(regionDirectory);
-                await directory.press('Enter');
-                await clickRegionFile(browser, format.fileName);
+                await enterBrowserFolder(browser, regionDirectory);
+                await clickBrowserFile(browser, format.fileName);
                 await expect(
                     browser.getByRole('button', { name: 'Load region' }),
                 ).toBeEnabled();
@@ -1187,11 +1160,11 @@ test.describe('Regions', () => {
     test('Saves and reloads all annotation types through CRTF and DS9 dialogs', async ({
         page,
     }) => {
-        skipWithoutScratch();
+        skipSavingWithoutScratch();
         test.setTimeout(90_000);
         page.setDefaultTimeout(10_000);
         const carta = new PlaywrightDevPage(page);
-        const suffix = regionFileSuffix();
+        const suffix = remoteFileSuffix();
         const formats = [
             { type: 'CRTF', extension: 'crtf' },
             { type: 'DS9', extension: 'reg' },
@@ -1215,14 +1188,9 @@ test.describe('Regions', () => {
                 .first()
                 .click({ position: { x: 100, y: 100 } });
             const browser = page.getByTestId('file-browser-dialog');
-            const directory = browser.getByPlaceholder(
-                'Input directory path with respect to the top level folder',
-            );
             for (const file of files) {
                 await carta.selectMenuItem('File', 'Export Regions');
-                await browser.locator('.edit-path-button').click();
-                await directory.fill(regionFileFolder!);
-                await directory.press('Enter');
+                await enterBrowserFolder(browser, saveFolder!);
                 await browser
                     .getByTestId('export-region-file-type-dropdown')
                     .click();
@@ -1282,10 +1250,8 @@ test.describe('Regions', () => {
             await deleteAll();
             for (const file of files) {
                 await carta.selectMenuItem('File', 'Import Regions');
-                await browser.locator('.edit-path-button').click();
-                await directory.fill(regionFileFolder!);
-                await directory.press('Enter');
-                await clickRegionFile(browser, file.name);
+                await enterBrowserFolder(browser, saveFolder!);
+                await clickBrowserFile(browser, file.name);
                 await browser
                     .getByRole('button', { name: 'Load region', exact: true })
                     .click();

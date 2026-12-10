@@ -12,8 +12,9 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { backendIsRemote, scratchBrowserPath } from '../scripts/carta-backend';
+import { backendIsRemote } from '../scripts/carta-backend';
 import {
+    enterBrowserFolder,
     fixtureBrowserPath,
     fixtureFolder,
     getFrames,
@@ -21,6 +22,8 @@ import {
     PlaywrightDevPage,
     pixel,
     renderedRgb,
+    saveFolder,
+    skipSavingWithoutScratch,
 } from '../utilities';
 
 const directory = fixtureBrowserPath;
@@ -31,15 +34,11 @@ test.describe('Loading Files', () => {
     test('Saves a spectral subset and reopens its pixels', async ({
         page,
     }, testInfo) => {
-        test.skip(
-            backendIsRemote && !scratchBrowserPath,
-            'Set CARTA_SCRATCH_FOLDER to save with a remote backend',
-        );
+        skipSavingWithoutScratch();
         // A remote backend saves into the scratch folder, which this machine
         // cannot read: there the reopened image alone checks the saved file.
-        const saveFolder = backendIsRemote
-            ? scratchBrowserPath!
-            : fixtureBrowserPath;
+        // With a leading slash, Save Image fails with a local backend.
+        const saveFolderName = saveFolder!.replace(/^\//, '');
         const carta = new PlaywrightDevPage(page);
         const filename = `e2e-save-${randomUUID()}.fits`;
         const output = path.join(fixtureFolder, filename);
@@ -48,12 +47,7 @@ test.describe('Loading Files', () => {
         try {
             await carta.selectMenuItem('File', 'Save Image');
             const browser = page.getByTestId('file-browser-dialog');
-            await browser.locator('.edit-path-button').click();
-            const directory = browser.getByPlaceholder(
-                'Input directory path with respect to the top level folder',
-            );
-            await directory.fill(saveFolder.replace(/^\//, ''));
-            await directory.press('Enter');
+            await enterBrowserFolder(browser, saveFolderName);
             const name = browser.getByPlaceholder('Enter file name');
             await name.fill('');
             const save = browser.getByRole('button', {
@@ -74,9 +68,7 @@ test.describe('Loading Files', () => {
             await expect(browser).toBeHidden({ timeout: 30_000 });
             if (backendIsRemote) {
                 await carta.selectMenuItem('File', 'Open Image');
-                await browser.locator('.edit-path-button').click();
-                await directory.fill(saveFolder);
-                await directory.press('Enter');
+                await enterBrowserFolder(browser, saveFolderName);
             } else {
                 await expect.poll(() => existsSync(output)).toBe(true);
                 const header = readFileSync(output)
