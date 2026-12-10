@@ -417,6 +417,10 @@ function extraStatistics(values: number[]) {
 const EXTRA_NAMES = ['Median', 'Q1', 'Q3', 'Quartile (Q3-Q1)', 'MedAbsDevMed'];
 // CARTA.StatsType of EXTRA_NAMES: Median, Q1, Q3, Quartile, MedAbsDevMed.
 const ALL_EXTRA_TYPES = [19, 22, 23, 21, 20];
+// Preferences enables the four quantiles together, and MedAbsDevMed alone.
+const QUANTILE_GROUP = 'Median, Q1, Q3, Quartile (Q3-Q1)';
+const QUANTILE_NAMES = EXTRA_NAMES.slice(0, 4);
+const QUANTILE_TYPES = ALL_EXTRA_TYPES.slice(0, 4);
 const BASIC_NAMES = [
     'NumPixels',
     'Sum',
@@ -503,9 +507,10 @@ async function expectExtraStatistics(
     }
 }
 
-async function selectAllExtraStatistics(page: Page) {
+async function enableAllExtraStatistics(page: Page) {
     const dialog = await openStatisticsPreferences(page);
-    await toggle(dialog.getByRole('tabpanel'), 'Select all');
+    await toggle(dialog.getByRole('tabpanel'), QUANTILE_GROUP);
+    await toggle(dialog.getByRole('tabpanel'), 'MedAbsDevMed');
     await expect.poll(() => storedStatistics(page)).toEqual(ALL_EXTRA_TYPES);
     await closePreferences(page);
 }
@@ -592,28 +597,31 @@ test.describe('Extra statistics quantities', () => {
 
             const dialog = await openStatisticsPreferences(page);
             const tabPanel = dialog.getByRole('tabpanel');
-            await expect(tabPanel.getByRole('checkbox')).toHaveCount(6);
-            for (const name of ['Select all', ...EXTRA_NAMES])
+            // Two entries, both off: the quantiles together, and MedAbsDevMed.
+            const checkboxes = tabPanel.getByRole('checkbox');
+            await expect(checkboxes).toHaveCount(2);
+            await expect(tabPanel.locator('label.bp6-checkbox')).toHaveText([
+                QUANTILE_GROUP,
+                'MedAbsDevMed',
+            ]);
+            for (const name of [QUANTILE_GROUP, 'MedAbsDevMed'])
                 await expect(
                     tabPanel.getByRole('checkbox', { name, exact: true }),
                 ).not.toBeChecked();
-            const selectAll = tabPanel.getByRole('checkbox', {
-                name: 'Select all',
-                exact: true,
-            });
 
-            // One quantity: its row appears after the basic ones, and
-            // "Select all" becomes indeterminate.
-            await toggle(tabPanel, 'Median');
-            await expect.poll(names).toEqual([...BASIC_NAMES, 'Median']);
-            await expect(selectAll).toHaveJSProperty('indeterminate', true);
+            // MedAbsDevMed: its row appears after the basic ones.
+            await toggle(tabPanel, 'MedAbsDevMed');
+            await expect.poll(names).toEqual([...BASIC_NAMES, 'MedAbsDevMed']);
+            await expect.poll(() => storedStatistics(page)).toEqual([20]);
+
+            // The quantile entry adds all four quantile rows.
+            await toggle(tabPanel, QUANTILE_GROUP);
             await expect(
-                tabPanel.getByRole('checkbox', { name: 'Median', exact: true }),
+                tabPanel.getByRole('checkbox', {
+                    name: QUANTILE_GROUP,
+                    exact: true,
+                }),
             ).toBeChecked();
-
-            await toggle(tabPanel, 'Select all');
-            await expect(selectAll).toBeChecked();
-            await expect(selectAll).toHaveJSProperty('indeterminate', false);
             await expect.poll(names).toEqual([...BASIC_NAMES, ...EXTRA_NAMES]);
             // Only the extra quantities are saved, as CARTA.StatsType values.
             expect(await storedStatistics(page)).toEqual(ALL_EXTRA_TYPES);
@@ -654,22 +662,12 @@ test.describe('Extra statistics quantities', () => {
                 expect(row[2]).toBe('K');
             }
 
-            // Turning one quantity off removes only its row.
+            // Turning the quantile entry off removes its four rows only.
             await openStatisticsPreferences(page);
-            await toggle(tabPanel, 'Q3');
-            await expect
-                .poll(names)
-                .toEqual([
-                    ...BASIC_NAMES,
-                    'Median',
-                    'Q1',
-                    'Quartile (Q3-Q1)',
-                    'MedAbsDevMed',
-                ]);
-            await expect(selectAll).toHaveJSProperty('indeterminate', true);
-
-            // "Select all" on a partial selection selects the rest.
-            await toggle(tabPanel, 'Select all');
+            await toggle(tabPanel, QUANTILE_GROUP);
+            await expect.poll(names).toEqual([...BASIC_NAMES, 'MedAbsDevMed']);
+            await expect.poll(() => storedStatistics(page)).toEqual([20]);
+            await toggle(tabPanel, QUANTILE_GROUP);
             await expect.poll(names).toEqual([...BASIC_NAMES, ...EXTRA_NAMES]);
             await testInfo.attach('statistics-extra-quantities.png', {
                 body: await page.screenshot(),
@@ -681,7 +679,10 @@ test.describe('Extra statistics quantities', () => {
                 .getByRole('button', { name: 'Restore defaults' })
                 .click();
             await expect.poll(() => storedStatistics(page)).toBeUndefined();
-            await expect(selectAll).not.toBeChecked();
+            for (const name of [QUANTILE_GROUP, 'MedAbsDevMed'])
+                await expect(
+                    tabPanel.getByRole('checkbox', { name, exact: true }),
+                ).not.toBeChecked();
             await expect.poll(names).toEqual(BASIC_NAMES);
             await closePreferences(page);
         } finally {
@@ -776,13 +777,20 @@ test.describe('Extra statistics quantities', () => {
             await expect(statistic).toHaveText('Mean');
 
             let dialog = await openStatisticsPreferences(page);
-            await toggle(dialog.getByRole('tabpanel'), 'Median');
-            await toggle(dialog.getByRole('tabpanel'), 'Quartile (Q3-Q1)');
+            await toggle(dialog.getByRole('tabpanel'), QUANTILE_GROUP);
             await closePreferences(page);
 
+            // The quantile entry enables all four quantiles, not MedAbsDevMed.
             await statistic.click();
+            for (const name of QUANTILE_NAMES)
+                await expect(
+                    page.getByRole('menuitem', { name, exact: true }),
+                ).not.toHaveAttribute('aria-disabled', 'true');
             await expect(
-                page.getByRole('menuitem', { name: 'Q1', exact: true }),
+                page.getByRole('menuitem', {
+                    name: 'MedAbsDevMed',
+                    exact: true,
+                }),
             ).toHaveAttribute('aria-disabled', 'true');
             await page
                 .getByRole('menuitem', { name: 'Median', exact: true })
@@ -822,12 +830,29 @@ test.describe('Extra statistics quantities', () => {
                 profiler.locator('.line-plot-component'),
             ).toHaveScreenshot('spectral-extra-statistics-overlay.png');
 
-            // Disabling one keeps the other; disabling both falls back to Mean.
+            // Enable MedAbsDevMed and add it to the overlay.
             dialog = await openStatisticsPreferences(page);
-            await toggle(dialog.getByRole('tabpanel'), 'Median');
-            await expect(statistic).toHaveText('Quartile (Q3-Q1)');
-            await expectSeries([spectrum('Quartile (Q3-Q1)')]);
-            await toggle(dialog.getByRole('tabpanel'), 'Quartile (Q3-Q1)');
+            await toggle(dialog.getByRole('tabpanel'), 'MedAbsDevMed');
+            await closePreferences(page);
+            await statistic.click();
+            await page
+                .getByRole('menuitem', { name: 'MedAbsDevMed', exact: true })
+                .click();
+            await page.keyboard.press('Escape');
+            await page.mouse.move(0, 0);
+            await expectSeries([
+                spectrum('Median'),
+                spectrum('Quartile (Q3-Q1)'),
+                spectrum('MedAbsDevMed'),
+            ]);
+
+            // Disabling the quantiles keeps MedAbsDevMed; disabling it too
+            // falls back to Mean.
+            dialog = await openStatisticsPreferences(page);
+            await toggle(dialog.getByRole('tabpanel'), QUANTILE_GROUP);
+            await expect(statistic).toHaveText('MedAbsDevMed');
+            await expectSeries([spectrum('MedAbsDevMed')]);
+            await toggle(dialog.getByRole('tabpanel'), 'MedAbsDevMed');
             await closePreferences(page);
             await expect(statistic).toHaveText('Mean');
             await expectSeries([mean]);
@@ -843,10 +868,10 @@ test.describe('Extra statistics quantities', () => {
         await carta.resetAllPreferences();
         try {
             let dialog = await openStatisticsPreferences(page);
-            await toggle(dialog.getByRole('tabpanel'), 'MedAbsDevMed');
-            await toggle(dialog.getByRole('tabpanel'), 'Q1');
-            // Saved in a fixed order, whatever the order of the clicks.
-            await expect.poll(() => storedStatistics(page)).toEqual([22, 20]);
+            await toggle(dialog.getByRole('tabpanel'), QUANTILE_GROUP);
+            await expect
+                .poll(() => storedStatistics(page))
+                .toEqual(QUANTILE_TYPES);
             await closePreferences(page);
 
             // Reload: goto() answers only the first preferences request, so
@@ -855,24 +880,21 @@ test.describe('Extra statistics quantities', () => {
             await page.waitForFunction(
                 () => (window as any).app?.preferenceStore?.isPreferenceReady,
             );
-            expect(await storedStatistics(page)).toEqual([22, 20]);
+            expect(await storedStatistics(page)).toEqual(QUANTILE_TYPES);
             dialog = await openStatisticsPreferences(page);
             const tabPanel = dialog.getByRole('tabpanel');
-            for (const name of EXTRA_NAMES) {
-                const checkbox = tabPanel.getByRole('checkbox', {
-                    name,
-                    exact: true,
-                });
-                if (name === 'Q1' || name === 'MedAbsDevMed')
-                    await expect(checkbox).toBeChecked();
-                else await expect(checkbox).not.toBeChecked();
-            }
             await expect(
                 tabPanel.getByRole('checkbox', {
-                    name: 'Select all',
+                    name: QUANTILE_GROUP,
                     exact: true,
                 }),
-            ).toHaveJSProperty('indeterminate', true);
+            ).toBeChecked();
+            await expect(
+                tabPanel.getByRole('checkbox', {
+                    name: 'MedAbsDevMed',
+                    exact: true,
+                }),
+            ).not.toBeChecked();
             await closePreferences(page);
 
             await carta.loadImage('cube.fits');
@@ -885,7 +907,7 @@ test.describe('Extra statistics quantities', () => {
                 .poll(() =>
                     table.locator('tbody tr td:first-child').allInnerTexts(),
                 )
-                .toEqual([...BASIC_NAMES, 'Q1', 'MedAbsDevMed']);
+                .toEqual([...BASIC_NAMES, ...QUANTILE_NAMES]);
         } finally {
             await carta.resetAllPreferences();
         }
@@ -901,7 +923,7 @@ test.describe('Extra statistics quantities', () => {
             await carta.loadImage('cube.fits');
             await createFullImageRegion(page, 'cube.fits');
             await focusRegion(page, 1);
-            await selectAllExtraStatistics(page);
+            await enableAllExtraStatistics(page);
             await page.locator('#SpectralProfilerButton').click();
             const profiler = page.getByTestId('spectral-profiler-0-content');
             const statistic = profiler.getByTestId(
@@ -981,7 +1003,7 @@ test.describe('Extra statistics quantities', () => {
         try {
             await carta.loadImage('iquv.fits');
             await createFullImageRegion(page, 'iquv.fits');
-            await selectAllExtraStatistics(page);
+            await enableAllExtraStatistics(page);
             const samples = (component: string, channel: number) =>
                 component === 'Stokes Q'
                     ? cubeSamples(channel).map((value) => 2 * value)
