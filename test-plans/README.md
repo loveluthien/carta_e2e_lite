@@ -1,6 +1,6 @@
 # CARTA E2E test plans
 
-This directory maps every currently collected Playwright test to its action and expected result. The collector reports **364 cases in 32 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
+This directory maps every currently collected Playwright test to its action and expected result. The collector reports **383 cases in 32 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
 
 ## Shared execution plan
 
@@ -40,9 +40,9 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | --------------------------------------------- | ----: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [AnalysisWidgets](./AnalysisWidgets.md)       |     8 | Histogram source selection, Stokes and HDF5 cube histograms, multi-profile smoothing, line-query columns and shift, masked and rest-frame moments (one expected failure).                       |
 | [Animator](./Animator.md)                     |     5 | Channel and polarization navigation, spectral matching, playback modes and viewer/profile synchronization.                                                                                      |
-| [BackendConnection](./BackendConnection.md)   |     3 | Retry, session restoration, interrupted generation and failed reconnect recovery with viewer/profile RGB and PNG checks.                                                                        |
+| [BackendConnection](./BackendConnection.md)   |     4 | Retry, session restoration, interrupted generation and failed reconnect recovery with viewer/profile RGB and PNG checks.                                                                        |
 | [Catalog](./Catalog.md)                       |    21 | Local catalog table, overlay, plot, coordinate and styling behavior.                                                                                                                            |
-| [ChannelMap](./ChannelMap.md)                 |     4 | Channel-map empty state, controls, image panels and selection synchronization.                                                                                                                  |
+| [ChannelMap](./ChannelMap.md)                 |    19 | Channel navigation, Animator playback, color blending, stream cancellation and recovery.                                                                                                        |
 | [ColorBlending](./ColorBlending.md)           |     3 | RGB and multi-color blending through the File Browser, File menu, Render Configuration and Image List, with exact blended RGB.                                                                  |
 | [Contours](./Contours.md)                     |     8 | Generators, scaling, Apply/Clear recovery, styling, spatial and spectral matching together, histogram and smoothing.                                                                            |
 | [Conversions](./Conversions.md)               |    24 | Cursor and region-dialog conversion from FK5/ICRS/FK4/Galactic images, native spectral axes, CTYPE suffixes, reference and rest frames, per-plane beams, time labels (three expected failures). |
@@ -57,7 +57,7 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [LineProfiles](./LineProfiles.md)             |     2 | Line and polyline spatial profiles and the Computation width control (one expected failure).                                                                                                    |
 | [LoadingFiles](./LoadingFiles.md)             |    15 | Fixture size, open/append, invalid-file recovery, and FITS/HDF5/CASA metadata and rendering.                                                                                                    |
 | [Matching](./Matching.md)                     |    13 | Wide-field AIT/CAR matching, catalogs and vectors on matched images, POLI/POLA vectors, shared regions, cursor info, moments and PV from matched cubes (one expected failure).                  |
-| [MomentMap](./MomentMap.md)                   |    41 | Moment generator data, controls, lifecycle and failure recovery.                                                                                                                                |
+| [MomentMap](./MomentMap.md)                   |    42 | Moment generator data, controls, lifecycle and failure recovery.                                                                                                                                |
 | [OnlineDataQuery](./OnlineDataQuery.md)       |     5 | SIMBAD/VizieR catalog and HiPS image queries, failure/retry, an object outside the projection, rendered RGB and profile checks.                                                                 |
 | [Preferences](./Preferences.md)               |    18 | All preference tabs, resets, reloads, inherited defaults, RGB/PNG checks, validation, and save failure recovery.                                                                                |
 | [Profilers](./Profilers.md)                   |    29 | Spatial and spectral profiles, formatting, smoothing, matching and viewer connection.                                                                                                           |
@@ -68,12 +68,12 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [Snippets](./Snippets.md)                     |     6 | Code Snippets workflows that create or modify image products.                                                                                                                                   |
 | [Statistics](./Statistics.md)                 |     4 | Statistics for regions across images and Stokes planes, computed polarization components and recomputation.                                                                                     |
 | [Stokes](./Stokes.md)                         |    13 | Stokes cube assembly and analysis widget controls.                                                                                                                                              |
-| [VectorOverlay](./VectorOverlay.md)           |     2 | Vector configuration, rendering, invalid sources and clearing.                                                                                                                                  |
+| [VectorOverlay](./VectorOverlay.md)           |     3 | Vector configuration, rendering, invalid sources and clearing.                                                                                                                                  |
 | [ViewerWorkspace](./ViewerWorkspace.md)       |     8 | Offset grids, popout viewer, channel-map beams, workspace restore with regions/HDU/matching/contours and with blending.                                                                         |
 
 ## Coverage notes
 
-- The 364-case count is collection output, not a passing-test count. Chromium is the only enabled browser in `playwright.config.mjs`.
+- The 383-case count is collection output, not a passing-test count. Chromium is the only enabled browser in `playwright.config.mjs`.
 - Coverage targets selected functional workflows and recovery paths described in the linked plans. It does not establish exhaustive coverage of every CARTA widget or dialog control, and it does not measure performance.
 - Visual checks are targeted: selected viewer and profiler outputs use reviewed PNG snapshots or direct pixel/RGB assertions. Other cases rely on UI state or data assertions, so a snapshot does not imply that every visible property is compared.
 - Three Moment Map cases are annotated with `test.fail()` to track known defects: generation with no selected moments, the rest-frequency reset control remaining enabled, and a missing warning for malformed generated-image acknowledgments. Check the Playwright report to see how those cases behave in a given run.
