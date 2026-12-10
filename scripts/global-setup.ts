@@ -122,6 +122,8 @@ async function connectKeeper(browser: Browser) {
                             return;
                         }
                         const { access_token } = await response.json();
+                        // The keeper may have stopped while this waited.
+                        if (stopped) return;
                         socket = new WebSocket(
                             `${location.origin.replace(/^http/, 'ws')}/?token=${encodeURIComponent(access_token)}`,
                         );
