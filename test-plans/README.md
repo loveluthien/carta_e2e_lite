@@ -1,6 +1,6 @@
 # CARTA E2E test plans
 
-This directory maps every currently collected Playwright test to its action and expected result. The collector reports **384 cases in 34 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
+This directory maps every currently collected Playwright test to its action and expected result. The collector reports **385 cases in 34 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
 
 ## Shared execution plan
 
@@ -48,7 +48,7 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [Conversions](./Conversions.md)               |    24 | Cursor and region-dialog conversion from FK5/ICRS/FK4/Galactic images, native spectral axes, CTYPE suffixes, reference and rest frames, per-plane beams, time labels (three expected failures). |
 | [CursorInfo](./CursorInfo.md)                 |     1 | Cursor values and coordinates across viewer, widget and profilers.                                                                                                                              |
 | [ExportImage](./ExportImage.md)               |     7 | PNG, SVG and PDF image export, export backgrounds and the vector format preference.                                                                                                             |
-| [ExportVector](./ExportVector.md)             |    26 | SVG and PDF exports compared pixel by pixel with the PNG export, and their layers, fonts and color profile.                                                                                     |
+| [ExportVector](./ExportVector.md)             |    27 | SVG and PDF exports compared pixel by pixel with the PNG export, and their layers, fonts and color profile.                                                                                     |
 | [FileBrowser](./FileBrowser.md)               |     6 | Filter modes, path editing, header search and export, HDU selection, multi-file selection and image arithmetic.                                                                                 |
 | [FileFormats](./FileFormats.md)               |    18 | Compressed FITS, CASA complex/integer/PV/UV images, MIRIAD, header value parsing, Stokes and swapped file info, moments from a CASA cube (four expected failures).                              |
 | [Histogram](./Histogram.md)                   |     3 | Channel-dependent histogram and pixel-bound validation.                                                                                                                                         |
@@ -75,7 +75,7 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 
 ## Coverage notes
 
-- The 384-case count is collection output, not a passing-test count. Chromium is the only enabled browser in `playwright.config.mjs`.
+- The 385-case count is collection output, not a passing-test count. Chromium is the only enabled browser in `playwright.config.mjs`.
 - Coverage targets selected functional workflows and recovery paths described in the linked plans. It does not establish exhaustive coverage of every CARTA widget or dialog control, and it does not measure performance.
 - Visual checks are targeted: selected viewer and profiler outputs use reviewed PNG snapshots or direct pixel/RGB assertions. Other cases rely on UI state or data assertions, so a snapshot does not imply that every visible property is compared.
 - Three Moment Map cases are annotated with `test.fail()` to track known defects: generation with no selected moments, the rest-frequency reset control remaining enabled, and a missing warning for malformed generated-image acknowledgments. Check the Playwright report to see how those cases behave in a given run.
