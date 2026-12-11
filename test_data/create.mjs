@@ -179,3 +179,4 @@ await import('./create-catalogs.mjs');
 await import('./create-analysis.mjs');
 await import('./create-viewer.mjs');
 await import('./create-profiles.mjs');
+await import('./create-contour-loop.mjs');
