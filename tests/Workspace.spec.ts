@@ -2237,6 +2237,47 @@ app.updateActiveImageByFrame(first);
         );
     });
 
+    test('Does not make a color-blended image whose base layer, the spatial reference, was not restored', async ({
+        page,
+    }, info) => {
+        await load(page, 'catalog-image.fits', false, catalogFolder);
+        await load(page, 'catalog-image-shifted.fits', true, catalogFolder);
+        await new PlaywrightDevPage(page).fillSnippetInput(`
+const first = app.frames[0], second = app.frames[1];
+await app.setSpatialReference(first); await app.setSpatialMatchingEnabled(second, true);
+const blend = app.imageViewConfigStore.createColorBlending();
+while (blend.selectedFrames.length) blend.deleteSelectedFrame(0);
+blend.addSelectedFrame(second);
+app.updateActiveImageByFrame(first);
+`);
+        const workspace = await save(page, database);
+        expect(workspace.references.spatial).toBe(workspace.files[0].id);
+        expect(workspace.colorBlendingImages).toHaveLength(1);
+
+        const missing = database.copy('roundtrip', 'missing-base');
+        missing.files[0].source.filename = 'workspace-missing.fits';
+        await openWorkspace(page, 'missing-base');
+        // Without its base layer, the second image would become the base of the blend.
+        expect(
+            await page.evaluate(() => ({
+                frames: (window as any).app.frames.map((f: any) => f.filename),
+                blends: (window as any).app.imageViewConfigStore
+                    .colorBlendingImages.length,
+            })),
+        ).toEqual({ frames: ['catalog-image-shifted.fits'], blends: 0 });
+        expect(await workspaceWarnings(page)).toContainEqual(
+            expect.stringContaining(
+                'Could not restore the color-blended image 2 in the Image List: its base layer workspace-missing.fits was not restored',
+            ),
+        );
+        await info.attach('restore-report', {
+            body: await page
+                .locator('.workspace-restore-report-dialog')
+                .screenshot(),
+            contentType: 'image/png',
+        });
+    });
+
     // Restoring locks the UI with no Cancel, so these act through the UI only before or after a
     // restore and use the app API for anything that must happen while one runs.
     test('Restores the animator showing the step instead of the frame rate', async ({
@@ -2268,6 +2309,34 @@ app.updateActiveImageByFrame(first);
         await expect(mode).toHaveValue('Step');
         await expect(control).toHaveValue('3');
         await evidence(page, info, 'animator-step');
+    });
+
+    test('Keeps a frame rate and a step typed with decimals whole, so that the workspace saves them', async ({
+        page,
+    }, info) => {
+        await load(page, 'HD163296_13CO_2-1_subimage.fits', false);
+        await new PlaywrightDevPage(page).applyLayout(LayoutName.CubeView);
+        const mode = page
+            .getByTestId('animator-0-content')
+            .getByRole('combobox');
+        const control = page.getByTestId('animator-control-input');
+        const animator = () =>
+            page.evaluate(() => {
+                const store = (window as any).app.animatorStore;
+                return { frameRate: store.frameRate, step: store.step };
+            });
+        await control.fill('2.5');
+        await control.press('Tab');
+        await expect(control).toHaveValue('3');
+        await mode.selectOption('Step');
+        await control.fill('1.4');
+        await control.press('Tab');
+        // The input rounds a typed number up.
+        await expect(control).toHaveValue('2');
+        expect(await animator()).toEqual({ frameRate: 3, step: 2 });
+        const workspace = await save(page, database);
+        expect(workspace.animator).toMatchObject({ frameRate: 3, step: 2 });
+        await evidence(page, info, 'animator-whole-numbers');
     });
 
     test('Restores the Contour and Vector Overlay settings that are not applied, and keeps both overlays off', async ({
