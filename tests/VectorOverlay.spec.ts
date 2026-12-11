@@ -45,6 +45,58 @@ async function vectorPixels(page: Page) {
         });
 }
 
+// Measures the vector canvas against the vector colour. The 2D canvas returns
+// colour that is not premultiplied, so a pixel drawn with the right colour at
+// any alpha reads back as that colour.
+async function vectorCoverage(
+    page: Page,
+    color: { r: number; g: number; b: number },
+) {
+    return page
+        .locator('#vector-overlay-canvas')
+        .evaluate((canvas: HTMLCanvasElement, color) => {
+            const { width, height } = canvas;
+            const pixels = canvas
+                .getContext('2d')!
+                .getImageData(0, 0, width, height).data;
+            let alphaSum = 0;
+            let partial = 0;
+            let colorError = 0;
+            let gapRows = 0;
+            for (let y = 0; y < height; y++) {
+                let first = -1;
+                let last = -1;
+                for (let x = 0; x < width; x++) {
+                    const i = 4 * (y * width + x);
+                    const a = pixels[i + 3];
+                    alphaSum += a / 255;
+                    if (a > 0 && a < 255) partial++;
+                    // Below alpha 64 the 8-bit premultiplied value rounds
+                    // too coarsely to read the colour back.
+                    if (a >= 64) {
+                        colorError = Math.max(
+                            colorError,
+                            Math.abs(pixels[i] - color.r),
+                            Math.abs(pixels[i + 1] - color.g),
+                            Math.abs(pixels[i + 2] - color.b),
+                        );
+                    }
+                    if (a === 255) {
+                        if (first < 0) first = x;
+                        last = x;
+                    }
+                }
+                for (let x = first + 1; first >= 0 && x < last; x++) {
+                    if (pixels[4 * (y * width + x) + 3] < 255) {
+                        gapRows++;
+                        break;
+                    }
+                }
+            }
+            return { alphaSum, partial, colorError, gapRows };
+        }, color);
+}
+
 async function vectorVertices(page: Page) {
     return page.evaluate(() =>
         (window as any).app.activeFrame.vectorOverlayStore.tiles.reduce(
@@ -428,5 +480,134 @@ test.describe('Vector Overlay', () => {
         await expect
             .poll(() => vectorPixels(page).then((pixels) => pixels.colored))
             .toBeGreaterThan(0);
+    });
+    test('Vector edges fade into the background at the set size', async ({
+        page,
+    }) => {
+        // Issue CARTAvis/carta-frontend#3143. Each vector is a rectangle of
+        // its set width and length, with an antialiased edge about one device
+        // pixel wide. Its alpha therefore adds up to its set area, and a pixel
+        // at the edge keeps the vector colour as it fades.
+        const carta = new PlaywrightDevPage(page);
+        await carta.goto();
+        await carta.loadImage('iquv.fits');
+
+        const dialog = page.getByTestId('vector-dialog');
+        await page.getByTestId('vector-dialog-button').click();
+        // 16 x 16 pixels averaged in 4 x 4 cells: 16 vectors, at least
+        // 100 screen pixels apart, so that 20-pixel vectors never overlap.
+        await dialog
+            .getByTestId('vector-field-averaging-width-input')
+            .fill('4');
+        await dialog
+            .getByTestId('vector-field-averaging-width-input')
+            .press('Enter');
+        await dialog.getByTestId('vector-field-styling-tab').click();
+        await dialog.getByTestId('vector-field-line-input').fill('4');
+        await dialog.getByTestId('vector-field-line-input').press('Enter');
+        await dialog
+            .getByTestId('vector-field-color-mode-dropdown')
+            .selectOption('0');
+        await dialog
+            .locator('.vector-overlay-style-panel .color-swatch-button')
+            .first()
+            .click();
+        // Blueprint ORANGE3. Every channel is between 0 and 255, so a faded
+        // pixel that is too bright or too dark shows in each of them.
+        const orange = { r: 0xc8, g: 0x76, b: 0x19 };
+        await page.getByTitle('#C87619').click();
+        await page.keyboard.press('Escape');
+        await dialog.locator('.parameter-length input').first().fill('20');
+        await dialog.locator('.parameter-length input').first().press('Enter');
+        await dialog
+            .getByTestId('vector-field-line-length-max-input')
+            .fill('20');
+        await dialog
+            .getByTestId('vector-field-line-length-max-input')
+            .press('Enter');
+        await dialog.getByTestId('vector-field-configuration-tab').click();
+        // Intensity blocks: squares of the set length, along the image axes.
+        await dialog
+            .getByTestId('vector-field-angular-source-dropdown')
+            .selectOption({ label: 'None' });
+        await dialog.getByTestId('vector-field-apply-button').click();
+        await waitForVectorOverlay(page);
+
+        const count = await vectorVertices(page);
+        const pixelRatio: number = await page.evaluate(
+            () => (window as any).app.pixelRatio,
+        );
+        expect(count).toBe(16);
+        // A wrong size is F = pixelRatio wider and longer: 21 x 21 instead of
+        // 20 x 20 at pixel ratio 1, 10% more. Sampling a smooth edge at pixel
+        // centres and rounding alpha to 8 bits stay well within 2%.
+        const blockArea = count * (20 * pixelRatio) ** 2;
+        await expect
+            .poll(async () =>
+                Math.abs(
+                    (await vectorCoverage(page, orange)).alphaSum / blockArea -
+                        1,
+                ),
+            )
+            .toBeLessThan(0.02);
+        const blocks = await vectorCoverage(page, orange);
+        expect(blocks.partial).toBeGreaterThan(0);
+        // An 8-bit premultiplied colour at alpha 64 reads back within about
+        // 2 of the colour; 6 leaves room for rounding in the canvas copies.
+        expect(blocks.colorError).toBeLessThanOrEqual(6);
+
+        // Lines: 4 pixels thick and 20 pixels long, at the data angles. A
+        // wrong size is 5 x 21 instead of 4 x 20, 31% more.
+        await dialog
+            .getByTestId('vector-field-angular-source-dropdown')
+            .selectOption({ label: 'Computed PA' });
+        await dialog
+            .getByTestId('vector-field-intensity-source-dropdown')
+            .selectOption({ label: 'None' });
+        await dialog.getByTestId('vector-field-apply-button').click();
+        await waitForVectorOverlay(page);
+        expect(await vectorVertices(page)).toBe(16);
+        const lineArea = count * 4 * 20 * pixelRatio ** 2;
+        await expect
+            .poll(async () =>
+                Math.abs(
+                    (await vectorCoverage(page, orange)).alphaSum / lineArea -
+                        1,
+                ),
+            )
+            .toBeLessThan(0.02);
+        const lines = await vectorCoverage(page, orange);
+        expect(lines.partial).toBeGreaterThan(0);
+        expect(lines.colorError).toBeLessThanOrEqual(6);
+
+        // Blocks larger than the space between them overlap, and their union
+        // is a rectangle. Where the fading edge of one block lies over another
+        // block, the result stays solid: no row of the union has a gap
+        // between its solid pixels.
+        await dialog
+            .getByTestId('vector-field-angular-source-dropdown')
+            .selectOption({ label: 'None' });
+        await dialog
+            .getByTestId('vector-field-intensity-source-dropdown')
+            .selectOption({ label: 'Computed PI' });
+        await dialog.getByTestId('vector-field-apply-button').click();
+        await waitForVectorOverlay(page);
+        await dialog.getByTestId('vector-field-styling-tab').click();
+        await dialog
+            .getByTestId('vector-field-line-length-max-input')
+            .fill('400');
+        await dialog
+            .getByTestId('vector-field-line-length-max-input')
+            .press('Enter');
+        await dialog.locator('.parameter-length input').first().fill('400');
+        await dialog.locator('.parameter-length input').first().press('Enter');
+        // 16 blocks of 400 x 400 pixels, more than 100 pixels apart, cover
+        // more than 500 x 500 pixels.
+        await expect
+            .poll(async () => (await vectorCoverage(page, orange)).alphaSum)
+            .toBeGreaterThan(500 * 500 * pixelRatio ** 2);
+        const overlapping = await vectorCoverage(page, orange);
+        expect(overlapping.gapRows).toBe(0);
+        expect(overlapping.colorError).toBeLessThanOrEqual(6);
     });
 });

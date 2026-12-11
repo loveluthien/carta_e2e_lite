@@ -68,7 +68,7 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [Snippets](./Snippets.md)                     |     6 | Code Snippets workflows that create or modify image products.                                                                                                                                   |
 | [Statistics](./Statistics.md)                 |     4 | Statistics for regions across images and Stokes planes, computed polarization components and recomputation.                                                                                     |
 | [Stokes](./Stokes.md)                         |    13 | Stokes cube assembly and analysis widget controls.                                                                                                                                              |
-| [VectorOverlay](./VectorOverlay.md)           |     2 | Vector configuration, rendering, invalid sources and clearing.                                                                                                                                  |
+| [VectorOverlay](./VectorOverlay.md)           |     3 | Vector configuration, rendering, invalid sources and clearing.                                                                                                                                  |
 | [ViewerWorkspace](./ViewerWorkspace.md)       |     8 | Offset grids, popout viewer, channel-map beams, workspace restore with regions/HDU/matching/contours and with blending.                                                                         |
 
 ## Coverage notes
