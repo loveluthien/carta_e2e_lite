@@ -12,6 +12,7 @@ Vector configuration, rendering, invalid sources and clearing.
 - For rejected input or a failed operation, verify no unwanted image is created and the user can recover. Exercise every button relevant to the scenario.
 - Referenced FITS fixtures: `iquv.fits`.
 - Named Chromium PNG baselines cover the white vector canvas, threshold-rejected empty canvas, and mapped-color canvas. Canvas pixel checks verify visibility and exact white RGB values, while store checks verify generated vertices and applied settings. The edge case sums the alpha of the vector canvas: an antialiased rectangle adds up to its set area, so the expected value comes from the set width and length, not from CARTA.
+- The edge case also sets line color opacity to 50% and 0%, then restores a color without an alpha value through the workspace config. The canvas alpha sums to half the set line area within 2% at 50% and has no visible pixels at 0%. Omitting alpha restores the opaque line rendering.
 
 ## Cases
 

@@ -568,17 +568,48 @@ test.describe('Vector Overlay', () => {
         await waitForVectorOverlay(page);
         expect(await vectorVertices(page)).toBe(16);
         const lineArea = count * 4 * 20 * pixelRatio ** 2;
-        await expect
-            .poll(async () =>
-                Math.abs(
-                    (await vectorCoverage(page, orange)).alphaSum / lineArea -
-                        1,
-                ),
-            )
-            .toBeLessThan(0.02);
+        const expectLineOpacity = (opacity: number) =>
+            expect
+                .poll(async () =>
+                    Math.abs(
+                        (await vectorCoverage(page, orange)).alphaSum /
+                            (opacity * lineArea) -
+                            1,
+                    ),
+                )
+                .toBeLessThan(0.02);
+        await expectLineOpacity(1);
         const lines = await vectorCoverage(page, orange);
         expect(lines.partial).toBeGreaterThan(0);
         expect(lines.colorError).toBeLessThanOrEqual(6);
+
+        // The style dialog hides the alpha control, but the config accepts
+        // RGBA colors from scripts and saved workspaces.
+        const setOpacity = (a: number) =>
+            page.evaluate(
+                (color) => {
+                    const frame = (window as any).app.activeFrame;
+                    frame.vectorOverlayConfig.setColor(color);
+                },
+                { ...orange, a },
+            );
+        await setOpacity(0.5);
+        await expectLineOpacity(0.5);
+        expect(
+            (await vectorCoverage(page, orange)).colorError,
+        ).toBeLessThanOrEqual(6);
+        await setOpacity(0);
+        await expect
+            .poll(async () => (await vectorPixels(page)).visible)
+            .toBe(0);
+        expect(await vectorVertices(page)).toBe(count);
+
+        // Saved workspaces can also omit alpha, which defaults to opaque.
+        await page.evaluate((color) => {
+            const config = (window as any).app.activeFrame.vectorOverlayConfig;
+            config.applyConfig({ ...config.toConfig(), color });
+        }, orange);
+        await expectLineOpacity(1);
 
         // Blocks larger than the space between them overlap, and their union
         // is a rectangle. Where the fading edge of one block lies over another
