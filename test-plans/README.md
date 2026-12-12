@@ -1,6 +1,6 @@
 # CARTA E2E test plans
 
-This directory maps every currently collected Playwright test to its action and expected result. The collector reports **364 cases in 32 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
+This directory maps every currently collected Playwright test to its action and expected result. The collector reports **372 cases in 32 spec files**. The Playwright configuration splits Chromium specs into five projects, `test-group1` through `test-group5`. These are plans derived from the current source, not execution results.
 
 ## Shared execution plan
 
@@ -68,7 +68,7 @@ Use concise Title Case names for `test.describe()` groups. Write individual test
 | [Snippets](./Snippets.md)                     |     6 | Code Snippets workflows that create or modify image products.                                                                                                                                   |
 | [Statistics](./Statistics.md)                 |     4 | Statistics for regions across images and Stokes planes, computed polarization components and recomputation.                                                                                     |
 | [Stokes](./Stokes.md)                         |    13 | Stokes cube assembly and analysis widget controls.                                                                                                                                              |
-| [VectorOverlay](./VectorOverlay.md)           |     2 | Vector configuration, rendering, invalid sources and clearing.                                                                                                                                  |
+| [VectorOverlay](./VectorOverlay.md)           |     7 | Vector configuration, rendering, invalid sources and clearing.                                                                                                                                  |
 | [ViewerWorkspace](./ViewerWorkspace.md)       |     8 | Offset grids, popout viewer, channel-map beams, workspace restore with regions/HDU/matching/contours and with blending.                                                                         |
 
 ## Coverage notes
