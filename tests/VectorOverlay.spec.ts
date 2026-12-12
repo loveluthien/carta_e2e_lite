@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '../fixtures';
-import { PlaywrightDevPage } from '../utilities';
+import { PlaywrightDevPage, waitForPaint } from '../utilities';
 
 async function waitForVectorOverlay(page: Page) {
     await expect
@@ -612,9 +612,7 @@ test.describe('Vector Overlay', () => {
         await expectLineOpacity(1);
 
         // Lines narrower than the feather width (0.5 px) still integrate to
-        // their set area, and zero thickness draws nothing. WebGL2's default
-        // MSAA clips subpixel samples at the outer boundary of a 1.5 px quad,
-        // attenuating the sum by ~3–4%, so 5% allows for MSAA edge clipping.
+        // their set area, and zero thickness draws nothing.
         await dialog.getByTestId('vector-field-styling-tab').click();
         await dialog.getByTestId('vector-field-line-input').fill('0.5');
         await dialog.getByTestId('vector-field-line-input').press('Enter');
@@ -627,7 +625,7 @@ test.describe('Vector Overlay', () => {
                         1,
                 ),
             )
-            .toBeLessThan(0.05);
+            .toBeLessThan(0.02);
         expect(
             (await vectorCoverage(page, orange)).colorError,
         ).toBeLessThanOrEqual(6);
@@ -672,4 +670,59 @@ test.describe('Vector Overlay', () => {
         expect(overlapping.gapRows).toBe(0);
         expect(overlapping.colorError).toBeLessThanOrEqual(6);
     });
+
+    for (const deviceScaleFactor of [0.75, 1, 1.5, 2]) {
+        test.describe(`device scale ${deviceScaleFactor}`, () => {
+            test.use({ deviceScaleFactor });
+
+            test('Subpixel blocks keep their area during a half-pixel pan', async ({
+                page,
+            }) => {
+                const carta = new PlaywrightDevPage(page);
+                await carta.goto();
+                await carta.loadImage('iquv.fits');
+                await page.getByTestId('vector-dialog-button').click();
+                const dialog = page.getByTestId('vector-dialog');
+                const averaging = dialog.getByTestId(
+                    'vector-field-averaging-width-input',
+                );
+                await averaging.fill('4');
+                await averaging.press('Enter');
+                await dialog
+                    .getByTestId('vector-field-angular-source-dropdown')
+                    .selectOption({ label: 'None' });
+                await dialog.getByTestId('vector-field-apply-button').click();
+                await waitForVectorOverlay(page);
+                expect(await vectorVertices(page)).toBe(16);
+
+                const white = { r: 255, g: 255, b: 255 };
+                await page.evaluate((color) => {
+                    const frame = (window as any).app.activeFrame;
+                    frame.vectorOverlayConfig.setColor(color);
+                    frame.vectorOverlayConfig.setLengthRange(0.5, 0.5);
+                    frame.setZoom(24);
+                }, white);
+
+                // Integer zoom puts every block at the same device-pixel alignment.
+                const expectedArea = 16 * (0.5 * deviceScaleFactor) ** 2;
+                // Each block touches at most 2 × 2 samples (3 × 3 at the higher scales).
+                // Each sample can round by half an 8-bit alpha step.
+                const tolerance =
+                    (16 * (deviceScaleFactor <= 1 ? 4 : 9) * 0.5) / 255;
+                for (const offset of [0, 0.5]) {
+                    await page.evaluate((offset) => {
+                        (window as any).app.activeFrame.setCenter(
+                            7.5 + offset / 24,
+                            7.5 + offset / 24,
+                        );
+                    }, offset);
+                    await waitForPaint(page);
+                    const { alphaSum } = await vectorCoverage(page, white);
+                    expect(
+                        Math.abs(alphaSum - expectedArea),
+                    ).toBeLessThanOrEqual(tolerance);
+                }
+            });
+        });
+    }
 });
