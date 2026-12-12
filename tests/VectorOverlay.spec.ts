@@ -485,7 +485,7 @@ test.describe('Vector Overlay', () => {
         page,
     }) => {
         // Issue CARTAvis/carta-frontend#3143. Each vector is a rectangle of
-        // its set width and length, with an antialiased edge about one device
+        // its set width and length, with an antialiased edge about one CSS
         // pixel wide. Its alpha therefore adds up to its set area, and a pixel
         // at the edge keeps the vector colour as it fades.
         const carta = new PlaywrightDevPage(page);
@@ -610,6 +610,37 @@ test.describe('Vector Overlay', () => {
             config.applyConfig({ ...config.toConfig(), color });
         }, orange);
         await expectLineOpacity(1);
+
+        // Lines narrower than the feather width (0.5 px) still integrate to
+        // their set area, and zero thickness draws nothing. WebGL2's default
+        // MSAA clips subpixel samples at the outer boundary of a 1.5 px quad,
+        // attenuating the sum by ~3–4%, so 5% allows for MSAA edge clipping.
+        await dialog.getByTestId('vector-field-styling-tab').click();
+        await dialog.getByTestId('vector-field-line-input').fill('0.5');
+        await dialog.getByTestId('vector-field-line-input').press('Enter');
+        const thinLineArea = count * 0.5 * 20 * pixelRatio ** 2;
+        await expect
+            .poll(async () =>
+                Math.abs(
+                    (await vectorCoverage(page, orange)).alphaSum /
+                        thinLineArea -
+                        1,
+                ),
+            )
+            .toBeLessThan(0.05);
+        expect(
+            (await vectorCoverage(page, orange)).colorError,
+        ).toBeLessThanOrEqual(6);
+
+        await page.evaluate(() => {
+            (window as any).app.activeFrame.vectorOverlayConfig.setThickness(0);
+        });
+        await expect
+            .poll(async () => (await vectorPixels(page)).visible)
+            .toBe(0);
+        expect(await vectorVertices(page)).toBe(count);
+
+        await dialog.getByTestId('vector-field-configuration-tab').click();
 
         // Blocks larger than the space between them overlap, and their union
         // is a rectangle. Where the fading edge of one block lies over another
