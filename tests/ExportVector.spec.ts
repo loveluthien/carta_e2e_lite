@@ -1247,6 +1247,49 @@ test.describe('Vector export matches the screen', () => {
         await compareScene(page, testInfo, 'channel-map', () => [wholeView()]);
     });
 
+    test('channel map labels stay inside narrow cells', async ({
+        page,
+        carta,
+    }, testInfo) => {
+        await carta.loadImage('cube.fits');
+        await carta.selectMenuItem('Widgets', 'Channel Map Control');
+        await page
+            .locator('.channel-map-control-containers .bp6-form-group')
+            .filter({ hasText: 'Enable channel map mode' })
+            .locator('.bp6-control-indicator')
+            .first()
+            .click();
+        const labels = page.locator('.channel-map-label-span');
+        await expect(labels).toHaveCount(4);
+        await settle(page);
+        // Isolate one long label in a narrow viewport without resizing the raster.
+        await page.addStyleTag({
+            content:
+                '.channel-map-label-span[data-narrow] {width: 48px !important; color: #ff00ff !important; font-size: 20px !important;}',
+        });
+        const right = await labels.first().evaluate((label: HTMLElement) => {
+            label.dataset.narrow = 'true';
+            label.firstElementChild!.textContent = '12345678901234567890';
+            return (
+                (label.offsetLeft + label.clientLeft + label.clientWidth) *
+                devicePixelRatio
+            );
+        });
+        for (const format of ['svg', 'pdf'] as const) {
+            const { png, otherPng } = await exportBoth(
+                page,
+                testInfo,
+                'narrow-' + format,
+                format,
+            );
+            for (const image of [otherPng, png]) {
+                const ink = await inkCentroid(page, image, [255, 0, 255]);
+                expect(ink.count).toBeGreaterThan(0);
+                expect.soft(ink.maxX, format).toBeLessThan(right);
+            }
+        }
+    });
+
     test('channel map beams of each channel', async ({
         page,
         carta,
@@ -1867,6 +1910,7 @@ async function inkCentroid(
                 canvas.height,
             ).data;
             let count = 0;
+            let maxX = -1;
             let sumX = 0;
             let sumY = 0;
             for (let i = 0; i < data.length; i += 4) {
@@ -1877,11 +1921,12 @@ async function inkCentroid(
                 ) {
                     const pixel = i / 4;
                     count++;
+                    maxX = Math.max(maxX, pixel % canvas.width);
                     sumX += pixel % canvas.width;
                     sumY += Math.floor(pixel / canvas.width);
                 }
             }
-            return { count, x: sumX / count, y: sumY / count };
+            return { count, maxX, x: sumX / count, y: sumY / count };
         },
         { base64: png.toString('base64'), color, tolerance },
     );
